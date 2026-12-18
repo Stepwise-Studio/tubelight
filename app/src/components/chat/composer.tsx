@@ -2,7 +2,7 @@ import { Image } from 'expo-image'
 import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Keyboard, Pressable, Text as RNText, ScrollView, TextInput, View } from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
-import Animated, { FadeIn, FadeOut, LinearTransition, interpolate, useAnimatedStyle } from 'react-native-reanimated'
+import Animated, { FadeIn, FadeOut, interpolate, useAnimatedStyle } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Add01Icon, ArrowTurnBackwardIcon, ArrowUp02Icon, Camera01Icon, Cancel01Icon, CommandLineIcon, File01Icon, Image01Icon, Mic01Icon, StopIcon, UserGroupIcon,
@@ -312,7 +312,8 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
           </Squircle>
         </Animated.View>
       )}
-      <Animated.View layout={LinearTransition.duration(motion.duration.fast).easing(motion.ease.smoothOut)}>{field}</Animated.View>
+      {/* Keep native hit bounds in sync with the attachment tray and multiline input. */}
+      {field}
     </Animated.View>
   )
 }
