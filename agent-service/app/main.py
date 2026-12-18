@@ -16,7 +16,7 @@ from typing import Any, Literal
 import httpx
 import yaml
 from croniter import croniter
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from . import automations, browser, clock, computers, config, connectors, db, drive, events, files, followups, images, knowledge, live, llm, mem, memory, mind, passwords, phone, playbooks, push, reactions, repo, runs, sandbox, skills, sync, todos, usage, vault
 from . import computer_use as cu
+from . import history
 from .auth import current_user
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -227,6 +228,15 @@ async def cancel_followup(followup_id: str, user: User = Depends(current_user)):
     return {"ok": True}
 
 
+@app.get("/v1/threads/{thread_id}/messages")
+async def message_history(thread_id: str, limit: int = Query(50, ge=1, le=100),
+                          cursor: str | None = Query(None, max_length=128),
+                          user: User = Depends(current_user)) -> history.MessagePage:
+    await owned("threads", thread_id, user, "conversation")
+    return await history.page(user["id"], thread_id, limit, cursor)
+
+
+@app.post("/v1/threads/{thread_id}/messages")
 @app.post("/threads/{thread_id}/messages")
 async def post_message(thread_id: str, body: MessageIn, user: User = Depends(current_user)):
     if not body.text.strip() and not body.attachments:

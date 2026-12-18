@@ -29,9 +29,11 @@ class FakeDB:
     def _ok(row: dict, key: str, cond: str) -> bool:
         if key in ("select", "order", "limit"):
             return True
-        if key == "or":  # (text.ilike.*a*,text.ilike.*b*)
+        if key in ("or", "and"):
             parts = re.split(r",(?![^()]*\))", cond[1:-1])  # commas outside an in.(...) list
-            return any(FakeDB._ok(row, *c.split(".", 1)) for c in parts)
+            combine = any if key == "or" else all
+            return combine(FakeDB._ok(row, "and", c[3:]) if c.startswith("and(")
+                           else FakeDB._ok(row, *c.split(".", 1)) for c in parts)
         op, _, val = cond.partition(".")
         if "->>" in key:
             col, sub = key.split("->>")
@@ -40,7 +42,7 @@ class FakeDB:
             v = row.get(key)
         s = str(v).lower() if isinstance(v, bool) else str(v)
         return {"eq": lambda: s == val, "in": lambda: s in val.strip("()").split(","), "gte": lambda: s >= val,
-                "gt": lambda: s > val, "ilike": lambda: val.strip("*").lower() in s.lower(), "neq": lambda: s != val,
+                "lt": lambda: s < val, "gt": lambda: s > val, "ilike": lambda: val.strip("*").lower() in s.lower(), "neq": lambda: s != val,
                 "like": lambda: s.startswith(val.rstrip("*")),  # ponytail: trailing-* prefixes only
                 "not": lambda: not FakeDB._ok(row, key, val),
                 "is": lambda: v is None if val == "null" else s == val}[op]()
@@ -50,8 +52,8 @@ class FakeDB:
 
     async def select(self, table: str, params: dict[str, str]) -> list[dict]:
         out = [r for r in self.tables.get(table, []) if all(self._ok(r, k, c) for k, c in params.items())]
-        if "order" in params:
-            col, _, way = params["order"].partition(".")
+        for order in reversed(params["order"].split(",")) if "order" in params else ():
+            col, _, way = order.partition(".")
             out.sort(key=lambda r: str(r.get(col, "")), reverse=way == "desc")
         return [dict(r) for r in out[: int(params.get("limit", 10**6))]]
 

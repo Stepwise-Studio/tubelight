@@ -15,10 +15,10 @@ tubelight/
 
 ## Who talks to what
 
-- **App → Supabase directly** (supabase-js, user JWT, RLS) for all plain CRUD:
+- **App → Supabase directly** (supabase-js, user JWT, RLS) for remaining CRUD:
   teammates, projects, project_members, event_rules, push_tokens, and reading
-  threads, messages, approvals, activity, runs, events, profiles.
-- **App → agent-service** only for things that run the engine or need secrets (table below).
+  threads, approvals, activity, runs, events, profiles. Older servers without v1 support use direct message reads.
+- **App → agent-service** for versioned history, agent operations and integrations (selected routes below).
   Every call sends `Authorization: Bearer <supabase access_token>`. The service verifies it
   by calling `GET {SUPABASE_URL}/auth/v1/user` (cached ~5 min per token) and acts as that user.
 - **agent-service → Supabase** with the service role key (bypasses RLS; it must always set `owner_id`).
@@ -51,7 +51,8 @@ See `supabase/migrations/0001_init.sql`. Key rules:
 | `GET /health` | | `{ok, llm, db, docker, composio, push}` booleans | no auth. `llm` = at least one provider key; `push` is always true (Expo push needs no server keys) |
 | `GET /models` | | `[{id, name, provider, context_length}]` | free, tool-capable models of every provider with a key. `id` is `<provider>:<model>` (see Models) |
 | `GET /templates` | | `[{role, name, handle, bio, system_prompt, allowed_toolkits, avatar_shape, color}]` | default teammates (developer, tester, social, email); no auth |
-| `POST /threads/{thread_id}/messages` | `{text, mentions?: uuid[]}` | `{message, run_id}` | inserts the user message, starts a background run, returns immediately |
+| `GET /v1/threads/{thread_id}/messages` | `limit` 1–100 (default 50), optional opaque URL-encoded `cursor` | `{messages, next_cursor}` | Newest first by timestamp then UUID. Null cursor ends pagination. Invalid cursor returns 400, inaccessible thread returns 404. |
+| `POST /v1/threads/{thread_id}/messages` (legacy alias without /v1) | `{text, client_id?, mentions?, reply_to?, attachments?, apps?, voice_task?}` | `{message, run_id}` | Reuse the original client ID and identical body after a lost response. A different payload for the same owner, thread and key returns 409. Omitting the key disables deduplication. |
 | `POST /runs/{run_id}/cancel` | | `{ok}` | |
 | `POST /approvals/{id}` | `{action: "approve"\|"reject", args?: object, note?: string}` | `{ok, status}` | `args` = edited draft (edit+approve). Resumes the paused graph. 409 if already decided or no longer active (a newer message in the thread expires pending approvals) |
 | `GET /memories?scope=teammate\|project\|user&id=<uuid>` | | `[{key, text, created_at, updated_at}]` | |

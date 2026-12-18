@@ -3,13 +3,12 @@ import * as Crypto from 'expo-crypto'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError, api } from '@/lib/api'
+import { messagePage, PAGE } from '@/lib/history'
 import { syncNotifications } from '@/lib/phone'
 import { supabase } from '@/lib/supabase'
 import * as outbox from '@/lib/outbox'
 import { liveChannel } from '@/lib/realtime'
 import type { Approval, Attachment, DeltaEvent, DoneEvent, LiveState, Message, StatusEvent } from '@/lib/types'
-
-const PAGE = 50
 
 /** A message as the UI holds it: DB rows plus optimistic sends. */
 /** `queued`: written while the server was out of reach; lib/outbox sends it when it's back. */
@@ -77,20 +76,20 @@ export function useThread(threadId: string, ownerId: string | undefined) {
 
   const load = useCallback(async () => {
     const [m, a] = await Promise.all([
-      supabase.from('messages').select('*').eq('thread_id', threadId).order('created_at', { ascending: false }).limit(PAGE),
+      messagePage(threadId).catch(() => null),
       supabase.from('approvals').select('*').eq('thread_id', threadId),
     ])
-    if (m.error || a.error) {
+    if (!m || a.error) {
       // Offline with a saved copy on screen: keep showing it, like WhatsApp.
       setMessages((prev) => { if (!prev.length) setError('Unable to load this chat. Check your connection and try again.'); return prev })
       setLoading(false)
       return
     }
     setError(null)
-    const rows = m.data as Message[]
+    const rows = m.messages
     setMessages((prev) => [...prev.filter((x) => x.local && !rows.some((r) => r.id === x.id || r.client_id === x.id)), ...rows])
-    oldest.current = rows.at(-1)?.created_at ?? null
-    setHasMore(rows.length === PAGE)
+    oldest.current = m.next_cursor
+    setHasMore(!!m.next_cursor)
     setApprovals(Object.fromEntries((a.data as Approval[]).map((x) => [x.id, x])))
     setLoading(false)
   }, [threadId])
@@ -98,13 +97,18 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   const loadOlder = async () => {
     if (!hasMore || loadingOlder || !oldest.current) return
     setLoadingOlder(true)
-    const { data } = await supabase.from('messages').select('*').eq('thread_id', threadId)
-      .lt('created_at', oldest.current).order('created_at', { ascending: false }).limit(PAGE)
-    const rows = (data ?? []) as Message[]
-    if (rows.length) oldest.current = rows.at(-1)!.created_at
-    setHasMore(rows.length === PAGE)
-    setMessages((prev) => [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))])
-    setLoadingOlder(false)
+    const cursor = oldest.current
+    try {
+      const page = await messagePage(threadId, cursor)
+      if (oldest.current !== cursor) return // rejoined while fetching an older page
+      oldest.current = page.next_cursor
+      setHasMore(!!page.next_cursor)
+      setMessages((prev) => [...prev, ...page.messages.filter((r) => !prev.some((p) => p.id === r.id))])
+    } catch {
+      // Keep the cursor so a transient outage doesn't hide the rest of the chat.
+    } finally {
+      setLoadingOlder(false)
+    }
   }
 
   // Insert or replace a DB row; swap out the optimistic twin and the ghost it came from.
