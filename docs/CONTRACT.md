@@ -1,6 +1,6 @@
 # Tubelight contract
 
-The single source of truth shared by `agent-service/` (Python) and `app/` (Expo / React Native).
+See the [generated route inventory](ROUTES.md) for the complete endpoint list. This guide summarizes the behavior shared by `agent-service/` (Python) and `app/` (Expo / React Native).
 Change it here first, then in code.
 
 ## Layout
@@ -97,15 +97,13 @@ A `status` with state `idle` ends the run's typing indicator; drop any ghost bub
 - `email` events: the teammate scores importance 1-5 and only posts (and pushes) at 4 or more.
 - `schedule` rules: `match.cron` is a 5-field cron evaluated in **UTC**, fired at most once per slot.
 
-## Push (Expo)
+## Push delivery
 
-The app registers its Expo push token in `push_tokens(token, owner_id, platform)`. The service sends
-`POST https://exp.host/--/api/v2/push/send` with `[{to, title, body, data: {thread_id}, sound: "default"}]`
-for approval requests and proactive teammate posts, and deletes tokens that come back `DeviceNotRegistered`.
+Android devices with native FCM tokens receive data-only messages when the matching Firebase service account is configured. Otherwise the service uses registered Expo tokens where available. The health flag indicates code support only. It does not confirm credentials or delivery. Approvals and questions dispatch immediately. Replies wait up to 20 seconds for additional replies in the same conversation. On restart the background owner recovers stored bundles and rechecks preferences. Transport is best effort.
 
 ## Models
 
-Teammate `model` ids are `<provider>:<model>` with provider `openrouter`, `groq`, `gemini` or `mistral`,
+Teammate `model` ids are `<provider>:<model>` with providers listed in [llm.py](../agent-service/app/llm.py),
 e.g. `openrouter:nvidia/nemotron-3-super-120b-a12b:free`, `groq:openai/gpt-oss-120b`, `gemini:gemini-2.5-flash`.
 A bare id (no known provider prefix) is an OpenRouter id. On 429 / 5xx / timeouts / provider errors a run
 falls back through `LLM_FALLBACKS` (only providers with a key).
