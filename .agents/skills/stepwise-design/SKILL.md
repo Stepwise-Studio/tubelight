@@ -27,6 +27,7 @@ Read this file, then pull in what the task needs:
 
 [Design engineering notes](references/design-notes.md) are part of the review. Read [batch 001](references/batches/001.md) for command menus, trigger-to-surface motion, hover cards or on-screen keyboards.
 Read [batch 002](references/batches/002.md) for typography, color, layout, spacing, navigation, dashboards, technical diagrams, toast timing and feature demos.
+Read [batch 003](references/batches/003.md) for tactile input, work surfaces, shaders, globe selectors and accordions. **For onboarding, start with study 10, Jony Chen’s welcome card, Akhil’s favorite.** Pair one expressive, locally responsive detail with a real example of the first gesture. Keep instructions and controls still.
 
 ### Decisions from Tubelight reviews
 
