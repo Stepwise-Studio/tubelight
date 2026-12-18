@@ -26,3 +26,59 @@ select{display:block;width:100%;padding:12px;font:inherit;border:1px solid var(-
 #model{overflow-wrap:anywhere;font-size:14px;background:var(--well)}
 #modelHint{font-size:14px;color:var(--muted)}
 #library{width:min(540px,94vw)}#library header,#items>div{display:flex;justify-content:space-between;align-items:center;gap:10px}#items>div button:first-child{min-width:0;flex:1;color:var(--accent)}#items small{white-space:nowrap}#items{margin-top:18px;overflow-wrap:anywhere}#items label:has(:checked){text-decoration:line-through;color:var(--muted)}#items input{flex-shrink:0}#taskform input{min-width:0}
+
+/* A fixed glass rim with a drifting layer of light inside. */
+.orb {
+  width: 28px;
+  aspect-ratio: 1;
+  flex: none;
+  position: relative;
+  overflow: hidden;
+  border-radius: 50%;
+  background: radial-gradient(circle at 60% 64%, #619ddd, #203975 64%, #89dbff 82%);
+  box-shadow: 0 0 9px #478dff42, 0 1px 3px #15365b30;
+}
+.orb::before, .orb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.orb::before {
+  background:
+    radial-gradient(circle at 27% 26%, white, transparent 9%),
+    radial-gradient(circle at 43% 49%, #e4ffff, transparent 6%),
+    radial-gradient(circle at 55% 58%, #fff, transparent 4%),
+    radial-gradient(circle at 77% 33%, #b8faff, transparent 7%),
+    radial-gradient(ellipse at 64% 79%, #eaffff, #5ce5ff 9%, transparent 30%),
+    conic-gradient(from 30deg, transparent, #759cff, transparent 27%, #beffff85, transparent 48%, #4d96ed, transparent 75%, #7ee8ffba, transparent);
+}
+.orb::after {
+  box-shadow: inset 0 0 0 1px #a5dcffc9, inset 1px 2px 3px #fff9, inset -2px -3px 5px #152d6e88;
+}
+@keyframes orbit { to { transform: rotate(1turn) } }
+@media (prefers-reduced-motion: no-preference) {
+  .working .orb::before { animation: orbit 5s linear infinite }
+}
+aside header small { margin-inline-start: auto }
+#feed { scrollbar-gutter: stable both-edges }
+#compose {
+  flex: none;
+  align-items: flex-end;
+  padding: 6px;
+  gap: 4px;
+  background: var(--panel);
+  box-shadow: 0 1.4px 1.3px #5b5b5b26, 0 8px 8px #4e4e4e0a, 0 16px 40px #00000005;
+}
+#compose:focus-within { border-color: var(--accent) }
+#compose textarea {
+  field-sizing: content;
+  min-height: 44px;
+  max-height: min(30dvh, 190px);
+  line-height: 24px;
+  padding-inline: 14px 6px;
+}
+#compose textarea:focus-visible { outline: none }
+#compose button { min-height: 44px }
+#notice { overflow-wrap: anywhere }
+@media (prefers-reduced-motion: reduce) { button { transition: none } }

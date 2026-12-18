@@ -618,7 +618,7 @@ function DocCard({ a }: { a: Attachment }) {
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 14, paddingRight: 6, paddingVertical: 10, borderTopWidth: 1, borderColor: c.line }}>
         <FileIcon name={a.name} mime={a.mime} size={30} glow={false} />
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text variant="label" numberOfLines={1}>{a.name}</Text>
+          <Text variant="label" numberOfLines={1} ellipsizeMode="middle">{a.name}</Text>
           <Text variant="footnote" color="ink3">{[ext, formatSize(a.size)].filter(Boolean).join(' · ')}</Text>
         </View>
         <IconButton icon={Download03Icon} size={40} iconSize={19} color={c.ink2} accessibilityLabel={`Download ${a.name}`} onPress={() => openFile(a)} />
@@ -648,7 +648,7 @@ function FileChip({ a }: { a: Attachment }) {
     <Squircle style={{ flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 14, backgroundColor: c.wash, padding: 8, paddingRight: 12, minWidth: 180 }}>
       <FileTile item={a} size={36} />
       <View style={{ flexShrink: 1 }}>
-        <Text variant="label" numberOfLines={1}>{a.name}</Text>
+        <Text variant="label" numberOfLines={1} ellipsizeMode="middle">{a.name}</Text>
         <Text variant="footnote" color="ink3">{[ext, formatSize(a.size)].filter(Boolean).join(' · ')}</Text>
       </View>
       <View style={{ flex: 1 }} />

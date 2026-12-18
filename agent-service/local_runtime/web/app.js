@@ -63,6 +63,7 @@ function empty(title, copy, button) {
   $('#feed').replaceChildren(box)
 }
 function notice() {
+  document.body.classList.toggle('working', pending.has(selected))
   $('#compose button').disabled = pending.has(selected)
   $('#notice').textContent = pending.has(selected) ? 'Waiting for a reply…' :
     model ? 'On this computer · ' + model : 'Messages save locally. Connect a local model to get replies.'

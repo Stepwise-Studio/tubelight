@@ -66,7 +66,7 @@ export function TextField({
 
   const dark = scheme === 'dark'
   const borderColor = error ? (dark ? '#ef4444' : '#f87171') : focused ? (dark ? '#d4d4d8' : '#3f3f46') : c.edge
-  const quiet = dark ? '#71717a' : '#a1a1aa' // zinc-500 / zinc-400: label, icon and hint at rest
+  const quiet = c.ink2
   const border = useAnimatedStyle(() => ({ borderColor: withTiming(borderColor, { duration: duration.quick }) }), [borderColor])
   const count = value?.length ?? 0
   const below = error || hint
@@ -94,7 +94,7 @@ export function TextField({
         )}
         <TextInput
           ref={inputRef}
-          accessibilityLabel={label}
+          accessibilityLabel={label ?? props.placeholder}
           aria-invalid={!!error}
           accessibilityHint={error ?? hint}
           value={value}
@@ -172,7 +172,7 @@ export function SearchField({ value, onChangeText, placeholder = 'Search', style
         onChangeText={onChangeText}
         placeholder={placeholder}
         accessibilityLabel={placeholder}
-        placeholderTextColor={c.ink3}
+        placeholderTextColor={c.ink2}
         selectionColor={c.tube}
         cursorColor={c.tube}
         keyboardAppearance={scheme}

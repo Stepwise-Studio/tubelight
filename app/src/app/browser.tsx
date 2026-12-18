@@ -207,7 +207,7 @@ export default function BrowserScreen() {
               </GestureDetector>
             )}
           </View>
-          <TextInput ref={field} value={input} onChangeText={typeLive} secureTextEntry={focus?.kind === 'password'}
+          <TextInput accessibilityLabel={focus?.label || "Remote browser input"} ref={field} value={input} onChangeText={typeLive} secureTextEntry={focus?.kind === 'password'}
             autoCapitalize="none" autoCorrect={false} autoComplete={k.autoComplete} keyboardType={k.keyboardType}
             importantForAutofill="yes" submitBehavior="submit" returnKeyType="next" caretHidden
             onKeyPress={(e) => { if (e.nativeEvent.key === 'Backspace' && !input) send({ t: 'key', k: 'backspace' }) }}
@@ -283,8 +283,8 @@ export default function BrowserScreen() {
                   </Text>
                 </View>
                 <Squircle style={{ borderRadius: radius.md, backgroundColor: c.panel, borderWidth: 1, borderColor: focus ? c.tube : c.line, flexDirection: 'row', alignItems: 'center', paddingLeft: 12 }}>
-                  <TextInput ref={field} value={input} onChangeText={focus ? typeLive : setInput}
-                    placeholder={focus ? (focus.kind === 'password' ? 'Password' : focus.label || 'Type') : 'Or open an address'} placeholderTextColor={c.ink4}
+                  <TextInput accessibilityLabel={focus ? focus.label || "Remote browser input" : "Website address"} ref={field} value={input} onChangeText={focus ? typeLive : setInput}
+                    placeholder={focus ? (focus.kind === 'password' ? 'Password' : focus.label || 'Type') : 'Or open an address'} placeholderTextColor={c.ink2}
                     secureTextEntry={focus?.kind === 'password' && hidden} autoCapitalize="none" autoCorrect={false}
                     autoComplete={focus ? KEYBOARD[focus.kind].autoComplete : 'off'} keyboardType={focus ? KEYBOARD[focus.kind].keyboardType : 'url'}
                     importantForAutofill={focus ? 'yes' : 'no'} submitBehavior="submit" returnKeyType={focus ? 'next' : 'go'}

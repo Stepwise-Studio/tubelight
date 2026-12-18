@@ -9,6 +9,7 @@ import { Icon, haptic } from '@/ui'
 
 const THRESHOLD = 56
 const MAX = 72
+const OVERDRAG = 32
 
 /**
  * WhatsApp-style swipe right to reply. The row follows the finger (rubber-banded past MAX), a reply
@@ -27,19 +28,21 @@ export function SwipeToReply({ onReply, enabled = true, children }: { onReply: (
     .failOffsetY([-12, 12])
     .onUpdate((e) => {
       const d = Math.max(0, e.translationX)
-      x.value = d < MAX ? d : MAX + (d - MAX) * 0.2
+      const pull = Math.max(0, d - MAX) * 0.2
+      x.value = Math.min(d, MAX) + OVERDRAG * pull / (OVERDRAG + pull)
       const past = x.value >= THRESHOLD
       if (past !== armed.value) {
         armed.value = past
         if (past) scheduleOnRN(tick)
       }
     })
-    .onEnd(() => {
-      if (armed.value) scheduleOnRN(onReply)
-      armed.value = false
-      x.value = withSpring(0, motion.spring)
+    .onEnd((_, success) => {
+      if (success && armed.value) scheduleOnRN(onReply)
     })
-    .onFinalize(() => { if (x.value !== 0) x.value = withSpring(0, motion.spring) })
+    .onFinalize(() => {
+      armed.value = false
+      if (x.value !== 0) x.value = withSpring(0, motion.spring)
+    })
 
   const row = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }))
   const icon = useAnimatedStyle(() => {

@@ -3,13 +3,13 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
 <title>Tubelight · Local</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body>
-<aside><header><strong>Tubelight</strong><small>Local</small></header>
+<aside><header><span class="orb" aria-hidden="true"></span><strong>Tubelight</strong><small>Local</small></header>
 <button id="new">＋ New chat</button><button id="tasks">To-dos</button><button id="files">Vault</button><h2>Chats</h2><nav id="chats"></nav>
 <h2>Teammates</h2><nav id="crew"></nav><button id="add">＋ Add teammate</button>
 <footer><button id="model">Choose local model</button></footer></aside>
 <main><header><button id="back">‹ Chats</button><strong id="title">Inbox</strong></header>
 <section id="feed" role="log"></section>
-<form id="compose" hidden><textarea aria-label="Message" rows="2" maxlength="32000" placeholder="Write a message" required></textarea><button class="primary">Send</button></form>
+<form id="compose" hidden><textarea aria-label="Message" rows="1" maxlength="32000" placeholder="Write a message" required></textarea><button class="primary">Send</button></form>
 <p id="notice" role="status"></p></main>
 <dialog id="person"><form><h1>Add teammate</h1><label>Name<input name="name" required maxlength="100" autofocus></label>
 <label>Role and instructions<textarea name="role" rows="4" maxlength="2000" placeholder="What should they help you with?"></textarea></label>
