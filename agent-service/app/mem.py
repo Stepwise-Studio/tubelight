@@ -736,11 +736,16 @@ async def consolidate(owner: str, user_name: str, limit: int = 8) -> int:
     res = await _model().ainvoke(
         [SystemMessage(PROFILE.format(user=user_name)), HumanMessage("\n\n".join(blocks))])
     plan = _parse(res.text)
+    updated = 0
     for e in stale:
-        text = str(plan.get(str(e["id"])) or "").strip()
+        text = plan.get(str(e["id"]))
+        # Partial replies must leave the previous profile and its refresh timestamp intact.
+        if not isinstance(text, str) or not text.strip():
+            continue
         await _q("update mem_entities set profile = %s, profile_at = now() where id = %s",
-                 text[:800] or "", e["id"])
-    return len(stale)
+                 text.strip()[:800], e["id"])
+        updated += 1
+    return updated
 
 
 # ------------------------------------------------------------------ linking
