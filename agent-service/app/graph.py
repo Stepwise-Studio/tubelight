@@ -689,9 +689,13 @@ async def _checked(ctx: RunCtx, tm: dict, model, convo: list[BaseMessage], view:
     at = max((i for i, m in enumerate(view) if isinstance(m, HumanMessage) and m.name != "system_note"), default=-1)
     data = ground.turn_data(view[at + 1:])
     key = f"{tm['id']}:{at}"
-    if at < 0 or len(data) < ground.DATA_MIN or key in ctx.checked:
+    if at < 0 or not data or key in ctx.checked:
         return ai, stream_id
     ctx.checked.add(key)
+    if len(data) < ground.DATA_MIN:
+        await db.activity(ctx.owner_id, "event", "reply_check", run_id=ctx.run_id, thread_id=ctx.thread_id,
+                          teammate_id=tm["id"], output={"coverage": "skipped", "reason": "short_data"})
+        return ai, stream_id
     verdict = await ground.check(str(view[at].content), data, said(ai))
     await db.activity(ctx.owner_id, "event", "reply_check", run_id=ctx.run_id, thread_id=ctx.thread_id,
                       teammate_id=tm["id"], output=verdict)

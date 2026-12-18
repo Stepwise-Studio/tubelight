@@ -179,7 +179,7 @@ async def _send_fcm(sa: dict[str, Any], tokens: list[str], message: dict[str, An
     return gone
 
 
-async def _send(owner_id: str, message: dict[str, Any]) -> None:
+async def _send(owner_id: str, message: dict[str, Any]) -> bool | None:
     try:
         rows = await db.select("push_tokens", {"owner_id": f"eq.{owner_id}", "select": "token,platform"})
         if not rows:
@@ -202,7 +202,8 @@ async def _send(owner_id: str, message: dict[str, Any]) -> None:
             elif ticket.get("status") == "error":
                 log.warning("push rejected: %s", ticket.get("message"))
     except (db.DBError, httpx.HTTPError, ValueError, KeyError) as e:
-        log.warning("push failed: %s", e)
+        log.warning("push failed: %s", type(e).__name__)
+        return False
 
 
 def _message(p: dict[str, Any], title: str, body: str, data: dict[str, Any], kind: str, tag: str,
@@ -287,7 +288,8 @@ async def _flush_later(owner_id: str, thread_id: str, created: float) -> None:
     try:
         p = await prefs(owner_id)
         if wanted(p, thread_id, "reply"):
-            await _send(owner_id, bundle(p, thread_id, burst))
+            if await _send(owner_id, bundle(p, thread_id, burst)) is False:
+                return  # Retain for restart on transport failure.
         for item in burst:
             await memory.store.adelete(QUEUE, item["id"])
     except Exception:

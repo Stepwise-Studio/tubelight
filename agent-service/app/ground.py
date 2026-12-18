@@ -4,6 +4,7 @@ without opening Gmail. Prompts alone don't stop that, so the harness decides: be
 request, one cheap call judges whether a correct answer needs data only its tools can give. If so, that first move
 must be a tool call (tool_choice=required), the turn carries a note saying what to check, and a reply that still
 skips the tools is thrown away and retried once (models that ignore tool_choice)."""
+import asyncio
 import json
 import logging
 from typing import Any
@@ -93,17 +94,20 @@ async def check(request: str, data: str, reply: str) -> dict[str, Any]:
     try:
         # sized, so a big week of data goes to a model that can hold all of it (Groq's free tier can't)
         model = llm.chat_model(config.CHECK_MODEL, json=True, size=(len(prompt) + len(CHECK)) // 4)
-        out = await model.ainvoke([SystemMessage(CHECK), HumanMessage(prompt)])
+        out = await asyncio.wait_for(model.ainvoke([SystemMessage(CHECK), HumanMessage(prompt)]), timeout=20)
         text = out.text if isinstance(out.text, str) else str(out.content)
         d = json.loads(text[text.find("{"):text.rfind("}") + 1])
-        items = [p for p in d.get("problems") or [] if isinstance(p, dict)]
+        items = d.get("problems")
+        if not isinstance(items, list) or not all(isinstance(p, dict) for p in items):
+            raise ValueError("missing or invalid problems list")
         # Only what the user would lose by not hearing earns a redraw: a fussy checker flattens a teammate's judgement.
         problems = [f"{p.get('kind', 'missed')}: {str(p.get('what', ''))[:280]}" for p in items if p.get("stakes") == "high"][:3]
-        return {"ok": not problems, "problems": problems,
+        return {"ok": not problems, "problems": problems, "coverage": "partial" if clipped or len(reply) > 6000 or len(request) > 2000 else "full",
                 "minor": [str(p.get("what", ""))[:200] for p in items if p.get("stakes") != "high"][:5]}
     except Exception as e:
-        log.warning("reply check failed, letting the reply through: %s", str(e)[:200])
-        return {"ok": True, "problems": []}
+        log.warning("reply check unavailable (%s)", type(e).__name__)
+        return {"ok": True, "problems": [], "coverage": "unavailable",
+                "reason": "timeout" if isinstance(e, TimeoutError) else "checker_error"}
 
 
 def redo(problems: list[str]) -> HumanMessage:

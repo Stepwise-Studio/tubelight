@@ -122,3 +122,15 @@ async def test_unknown_push_preferences_suppress_delivery(env, monkeypatch):
     monkeypatch.setattr(push, "prefs", AsyncMock(side_effect=RuntimeError))
     await push.notify(OWNER, "Private", "message", "dm:a", kind="approval")
     send.assert_not_awaited()
+
+
+async def test_transport_failure_retains_pending_reply(env, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app import db
+    await push.shutdown()
+    monkeypatch.setattr(push, "BUNDLE_S", 0)
+    monkeypatch.setattr(db, "select", AsyncMock(side_effect=db.DBError("offline")))
+    await push.notify(OWNER, "Tess", "retry", "dm:recover")
+    await asyncio.gather(*push._tasks)
+    assert len(await push.memory.store.asearch(push.QUEUE)) == 1

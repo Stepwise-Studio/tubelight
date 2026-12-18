@@ -131,3 +131,7 @@ Apply [migration 0006](../supabase/migrations/0006_message_retries.sql) before u
 Use one background owner per database. It holds a PostgreSQL session lock. If the normal database URL uses a transaction pooler, set `BACKGROUND_DB_URL` to a direct or session-mode connection to the same database. A second owner refuses startup. Set `BACKGROUND=0` only for an auxiliary instance without scheduling or recovery. Restart the owner after session loss. Do not overlap old releases lacking the guard with the new worker.
 
 Reply bundles persist in the LangGraph store where available. Startup recovers pending replies and checks the latest preferences before sending. Push is best effort. A crash after delivery but before deletion can repeat a notification, and transport failures can still lose a push. Chat history remains authoritative.
+
+Groq requests reserve an estimated 8,000-token rolling minute budget per model by default. Set `LLM_TPM_GROQ` to match your plan. Other providers accept `LLM_TPM_<PROVIDER>` and `LLM_RPM_<PROVIDER>`. Zero disables the corresponding cap. Reservations are per process and estimate request bytes plus 1,000 reply tokens, so actual provider metering may differ.
+
+Reply checking favors availability. The activity feed records full, partial, skipped (under 1,500 tool characters), or unavailable coverage. An unavailable checker permits the reply after at most 20 seconds of checking. This is not a verification guarantee.

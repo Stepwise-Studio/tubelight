@@ -222,7 +222,7 @@ INSIDE = frozenset({
     "recall", "remember", "memory_search", "memory_why", "memory_confirm", "memory_dismiss", "memory_correct",
     "memory_merge", "todos", "alarms", "reminders", "follow_up", "automate", "app_events", "playbook", "new_chat",
     "ask_teammate", "ask_user", "connect_app", "make_document", "generate_image", "schedule_post", "phone_action",
-    "computer_windows", "computer_place_window", "computer_apps", "computer_close_app", "browser_use", "browser_signin",
+    "computer_windows", "computer_place_window", "computer_apps", "computer_close_app",
     "chat_stats", "model_usage", "search_chat"})
 
 
@@ -477,9 +477,16 @@ def _salience(g: dict[str, float], seen: int = 1) -> float:
     return 1 / (1 + math.exp(-z))
 
 
-def _quoted(quote: str, text: str) -> bool:
+def _quoted(quote: str, text: str, claim: str = "") -> bool:
     q = _norm(quote)
-    return len(q) >= 3 and q in _norm(text)
+    if len(q) < 3 or not re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", _norm(text)):
+        return False
+    # A lexical sanity check, not proof of entailment. Corrections may simply say "that's wrong".
+    def terms(value):
+        return {w for w in re.findall(r"\w+", value.casefold()) if w not in
+                {"a", "an", "the", "is", "was", "to", "of", "in", "and", "for", "it", "that", "this", "are"}}
+    evidence = terms(q)
+    return bool(evidence and (not claim or evidence.intersection(terms(claim))))
 
 
 def _day(v: Any) -> date | None:
@@ -610,7 +617,7 @@ async def apply(owner: str, plan: dict[str, Any], episodes: list[dict[str, Any]]
         if not subject and len(about) > 2 and not re.fullmatch(r"[EFn]\d+", about):  # named instead of its id
             subject = refs[about] = await _resolve(owner, {"name": about}, known)
         text, kind = str(f.get("text") or "").strip()[:400], f.get("kind") if f.get("kind") in KINDS else "trait"
-        if not ep or not subject or not text or not _quoted(str(f.get("quote") or ""), ep["text"]):
+        if not ep or not subject or not text or not _quoted(str(f.get("quote") or ""), ep["text"], text):
             out["dropped"] += 1
             continue
         if kind == "preference" and ep["trust"] < 2:  # only the user's own words set how they like things

@@ -26,6 +26,8 @@ async def _watch(conn, workers):
         log.critical("Lost background database session. Stopping workers. Restart the service to reacquire.")
         for task in workers:
             task.cancel()
+        from . import push
+        await push.shutdown()
 
 
 @asynccontextmanager

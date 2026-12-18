@@ -8,6 +8,8 @@ import json
 import logging
 import re
 import time
+from collections import defaultdict, deque
+from threading import Lock
 from typing import Any
 
 import httpx
@@ -99,6 +101,38 @@ def is_free(model_id: str) -> bool:
 _cool: dict[str, float] = {}  # model name -> when (monotonic) it's worth trying again after a 429
 
 
+# All chat callers in this process share a rolling request budget per provider.
+# Reserve at dispatch so constructing a fallback chain never spends unused slots.
+_requests: dict[str, deque[float]] = defaultdict(deque)
+_tokens: dict[tuple[str, str], deque[tuple[float, int]]] = defaultdict(deque)
+_budget_lock = Lock()
+
+
+def _reserve(provider: str, model: str, cost: int) -> bool:
+    """Atomically charge both the provider request cap and per-model token estimate."""
+    rpm = int(config.env(f"LLM_RPM_{provider.upper()}") or config.env("LLM_RPM") or "0")
+    tpm = int(config.env(f"LLM_TPM_{provider.upper()}") or ("8000" if provider == "groq" else "0"))
+    if rpm <= 0 and tpm <= 0:
+        return True
+    with _budget_lock:
+        now = time.monotonic()
+        requests = _requests[provider]
+        tokens = _tokens[provider, model]
+        while requests and requests[0] <= now - 60:
+            requests.popleft()
+        while tokens and tokens[0][0] <= now - 60:
+            tokens.popleft()
+        if rpm > 0 and len(requests) >= rpm:
+            return False
+        if tpm > 0 and sum(amount for _, amount in tokens) + cost > tpm:
+            return False
+        if rpm > 0:
+            requests.append(now)
+        if tpm > 0:
+            tokens.append((now, cost))
+        return True
+
+
 def _cooldown(body: str) -> float:
     """Seconds to skip a model after a 429. A spent daily quota (Gemini's free tier is 20 requests a day on some
     models) would otherwise cost a failed call and a retry on every request before the fallback answers."""
@@ -132,8 +166,17 @@ class _Transport(httpx.AsyncBaseTransport):
                 content = json.dumps(body).encode()
                 headers = {k: v for k, v in request.headers.items() if k.lower() != "content-length"}
                 request = httpx.Request("POST", request.url, headers=headers, content=content, extensions=request.extensions)
-        res = await self._inner.handle_async_request(request)
         provider = usage.provider_of(request.url) if model else None
+        budget = provider
+        if model and not budget and str(request.url).startswith(PROVIDERS["azure"]["base"] + "/"):
+            budget = "azure"
+        # Estimate from the actual serialized request (including tool schemas), plus reply headroom.
+        if budget and not _reserve(budget, model, (len(request.content) + 3) // 4 + 1000):
+            # The SDK raises RateLimitError so LangChain advances to the next provider.
+            # Local refusals are neither upstream usage nor an upstream model cooldown.
+            return httpx.Response(429, request=request, headers={"x-should-retry": "false"},
+                                  json={"error": {"message": f"Local {budget} request budget exhausted"}})
+        res = await self._inner.handle_async_request(request)
         if provider and res.status_code != 429:
             usage.record(provider, model, res.status_code, res.headers)
         if res.status_code == 429 and model:
