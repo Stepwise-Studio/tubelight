@@ -51,6 +51,7 @@ See `supabase/migrations/0001_init.sql`. Key rules:
 | `GET /health` | | `{ok, llm, db, docker, composio, push}` booleans | no auth. `llm` = at least one provider key; `push` is always true (Expo push needs no server keys) |
 | `GET /models` | | `[{id, name, provider, context_length}]` | free, tool-capable models of every provider with a key. `id` is `<provider>:<model>` (see Models) |
 | `GET /templates` | | `[{role, name, handle, bio, system_prompt, allowed_toolkits, avatar_shape, color}]` | default teammates (developer, tester, social, email); no auth |
+| `PUT /v1/threads/{thread_id}/read` | `through` with timezone | `{ok}` | Advances the read marker up to the latest stored message. Older and repeated receipts are harmless. |
 | `GET /v1/workspace` | none | teammates, projects, members, threads, approvals, runs, previews | Owner-scoped snapshot with one latest message per thread |
 | `GET /v1/threads/{thread_id}/approvals` | none | `{approvals}` | Returns 404 for inaccessible threads |
 | `GET /v1/threads/{thread_id}/messages` | `limit` 1–100 (default 50), optional opaque URL-encoded `cursor` | `{messages, next_cursor}` | Newest first by timestamp then UUID. Null cursor ends pagination. Invalid cursor returns 400, inaccessible thread returns 404. |

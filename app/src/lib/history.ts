@@ -26,3 +26,15 @@ export async function messagePage(threadId: string, cursor?: string): Promise<Pa
   const last = messages.at(-1)
   return { messages, next_cursor: last && data.length > PAGE ? `${last.created_at}|${last.id}` : null }
 }
+
+export async function markThreadRead(threadId: string, through: string): Promise<void> {
+  try {
+    await api(`/v1/threads/${encodeURIComponent(threadId)}/read`, { method: 'PUT', json: { through } })
+    return
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404 && e.message === 'Not Found')) throw e
+  }
+  const { error } = await supabase.from('threads').update({ last_read_at: through })
+    .eq('id', threadId).lt('last_read_at', through)
+  if (error) throw error
+}

@@ -48,7 +48,14 @@ async def exercise(base):
             second = (await client.get(url + "/messages", params={"cursor": first["next_cursor"]})).json()
             assert first["messages"][0]["text"] == "retry"
             assert [m["text"] for m in second["messages"]] == ["hello " + OWNERS[0]]
-            print("PASS owner isolation, workspace, approvals, 10 concurrent sends, 1 run and history cursor")
+            receipt = {"through": first["messages"][0]["created_at"]}
+            assert (await client.put(f"/v1/threads/{foreign}/read", json=receipt)).status_code == 404
+            assert (await client.put(url + "/read", json=receipt)).status_code == 200
+            older = {"through": second["messages"][0]["created_at"]}
+            assert (await client.put(url + "/read", json=older)).status_code == 200
+            updated = (await client.get("/v1/workspace")).json()["threads"][0]
+            assert updated["last_read_at"] == receipt["through"], updated
+            print("PASS owner isolation, workspace, read receipts, approvals, 10 concurrent sends, 1 run and history cursor")
 
 
 def main():

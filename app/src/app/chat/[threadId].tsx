@@ -62,8 +62,8 @@ export default function Thread() {
   const live = liveRuns.length > 0
 
   // Mark read on open and whenever something new lands while it's open.
-  const newest = t.messages[0]?.created_at
-  useEffect(() => { if (threadId) ws.markRead(threadId) }, [threadId, newest]) // eslint-disable-line react-hooks/exhaustive-deps
+  const newest = t.messages.find((m) => !m.local && m.thread_id === threadId)?.created_at
+  useEffect(() => { if (threadId && newest) ws.markRead(threadId, newest) }, [threadId, newest]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- items, newest first: live rows (status / ghost) then messages.
   const statusFor = new Map<string, LiveStatus>(Object.entries(t.statuses))

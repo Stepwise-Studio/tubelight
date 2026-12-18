@@ -3,6 +3,7 @@ import { createContext, use, useCallback, useEffect, useRef, useState, type Reac
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import { api, ApiError } from './api'
+import { markThreadRead } from './history'
 import { onReturn } from './app-state'
 import * as outbox from './outbox'
 import { liveChannel } from './realtime'
@@ -30,7 +31,7 @@ export interface Workspace {
   /** Latest message per thread id. */
   previews: Record<string, Preview>
   refresh: () => Promise<void>
-  markRead: (threadId: string) => void
+  markRead: (threadId: string, through?: string) => void
   teammate: (id: string | null | undefined) => Teammate | undefined
   project: (id: string | null | undefined) => Project | undefined
   thread: (id: string | null | undefined) => Thread | undefined
@@ -219,11 +220,14 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     }
   }, [userId, refresh])
 
-  const markRead = useCallback((threadId: string) => {
-    const now = new Date().toISOString()
-    setThreads((l) => l.map((x) => (x.id === threadId ? { ...x, last_read_at: now } : x)))
-    supabase.from('threads').update({ last_read_at: now }).eq('id', threadId).then(() => {})
-  }, [])
+  const markRead = useCallback((threadId: string, through?: string) => {
+    const row = threads.find((x) => x.id === threadId)
+    const at = through ?? row?.last_message_at
+    if (!at || (row && Date.parse(row.last_read_at) >= Date.parse(at))) return
+    setThreads((list) => list.map((x) => x.id === threadId && Date.parse(x.last_read_at) < Date.parse(at)
+      ? { ...x, last_read_at: at } : x))
+    void markThreadRead(threadId, at).catch(() => refresh())
+  }, [threads, refresh])
 
   const teammate = (id: string | null | undefined) => (id ? teammates.find((t) => t.id === id) : undefined)
   const project = (id: string | null | undefined) => (id ? projects.find((p) => p.id === id) : undefined)

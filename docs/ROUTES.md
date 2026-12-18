@@ -109,6 +109,7 @@ See [the contract](CONTRACT.md) for behavior and the running server's `/openapi.
 | `/usage` | GET |
 | `/v1/threads/{thread_id}/approvals` | GET |
 | `/v1/threads/{thread_id}/messages` | GET, POST |
+| `/v1/threads/{thread_id}/read` | PUT |
 | `/v1/workspace` | GET |
 | `/vault` | GET |
 | `/vault/f/{owner_id}/{item_id}` | GET |

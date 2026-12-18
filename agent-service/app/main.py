@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from . import automations, browser, clock, computers, config, connectors, db, drive, events, files, followups, images, knowledge, live, llm, mem, memory, mind, passwords, phone, playbooks, push, reactions, repo, runs, sandbox, skills, sync, todos, usage, vault
 from . import computer_use as cu
@@ -231,6 +231,21 @@ async def cancel_followup(followup_id: str, user: User = Depends(current_user)):
 @app.get("/v1/workspace")
 async def workspace_snapshot(user: User = Depends(current_user)):
     return await workspace.snapshot(user["id"])
+
+
+class ReadThrough(BaseModel):
+    through: AwareDatetime
+
+
+@app.put("/v1/threads/{thread_id}/read")
+async def mark_thread_read(thread_id: str, body: ReadThrough, user: User = Depends(current_user)):
+    thread = await owned("threads", thread_id, user, "conversation")
+    if thread.get("last_message_at"):
+        # Never advance beyond the latest stored message, even with a fast device clock.
+        through = min(body.through, datetime.fromisoformat(thread["last_message_at"])).isoformat()
+        await db.update("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}",
+                                    "last_read_at": f"lt.{through}"}, {"last_read_at": through})
+    return {"ok": True}
 
 
 @app.get("/v1/threads/{thread_id}/approvals")

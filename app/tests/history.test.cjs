@@ -6,14 +6,14 @@ const vm = require('node:vm')
 const ts = require('typescript')
 
 function history(response, rows = []) {
-  const paths = [], calls = []
+  const paths = [], calls = [], requests = []
   const query = {}
-  for (const name of ['from', 'select', 'eq', 'order', 'limit', 'or']) {
+  for (const name of ['from', 'select', 'eq', 'order', 'limit', 'or', 'update', 'lt']) {
     query[name] = (...args) => { calls.push([name, ...args]); return query }
   }
   query.data = rows
   const context = { exports: {}, Headers, __DEV__: false, process: { env: {} },
-    fetch: async path => { paths.push(path); return response },
+    fetch: async (path, init) => { requests.push(init); paths.push(path); return response },
     require: name => name === '@/lib/api' ? api : { supabase: query } }
   query.auth = { getSession: async () => ({ data: { session: null } }) }
   function load(file) {
@@ -26,7 +26,7 @@ function history(response, rows = []) {
     return exports
   }
   const api = load('api')
-  return { ...load('history'), calls, paths }
+  return { ...load('history'), calls, paths, requests }
 }
 
 test('v1 history preserves a timestamp offset and opaque cursor across the wire', async () => {
@@ -56,5 +56,23 @@ test('ownership, cursor and service errors never trigger the legacy query', asyn
     const h = history(Response.json({ detail: 'Thread unavailable' }, { status }))
     await assert.rejects(h.messagePage('chat'), { status })
     assert.equal(h.calls.length, 0)
+  }
+})
+
+test('read receipts use the displayed timestamp and only fall back on a missing route', async () => {
+  const through = '2026-12-18T03:00:00+05:30'
+  const h = history(Response.json({ ok: true }))
+  await h.markThreadRead('dm:one', through)
+  assert.equal(new URL(h.paths[0]).pathname, '/v1/threads/dm%3Aone/read')
+  assert.equal(h.requests[0].method, 'PUT')
+  assert.deepEqual(JSON.parse(h.requests[0].body), { through })
+  assert.equal(h.calls.length, 0)
+  const old = history(Response.json({ detail: 'Not Found' }, { status: 404 }))
+  await old.markThreadRead('dm:one', through)
+  assert.deepEqual(old.calls.at(-1), ['lt', 'last_read_at', through])
+  for (const status of [401, 403, 404, 500]) {
+    const denied = history(Response.json({ detail: 'Conversation unavailable' }, { status }))
+    await assert.rejects(denied.markThreadRead('dm:one', through), { status })
+    assert.equal(denied.calls.length, 0)
   }
 })
