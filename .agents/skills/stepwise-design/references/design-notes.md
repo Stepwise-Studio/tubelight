@@ -11,6 +11,7 @@ Use the relevant entries during design and review. Each entry links to its origi
 | [005](batches/005.md) | 10 | Footers, Monocode, maps, tab counts, tooltips, Undo, token audits, grass, agent composer and interrupt-ui |
 | [006](batches/006.md) | 10 | Patterns, shadow layers, viewport units, icon swaps, nav gaps, split accordion, portraits, agent controls, filenames and panels |
 | [007](batches/007.md) | 10 | Underlines, dashboards, pinned tools, grid performance, docking, tab labels, design critique, platform conventions, icon alignment and themes |
+| [008](batches/008.md) | 10 | Layout shift, uploads, dashboards, themes, sidebar variants, pill geometry, agent traces, signing and settings |
 
 ## Updating the collection
 
