@@ -14,10 +14,12 @@ batches = sorted((refs / "batches").glob("*.md"))
 if not batches:
     raise SystemExit("Missing design notes")
 for number, path in enumerate(batches, 1):
-    ids = re.findall(r'https://x.com/\w+/status/(\d+)', path.read_text())
+    # Context links can repeat across studies. Count only submitted sources.
+    entries = path.read_text().split("\n## ")[1:]
+    ids = re.findall(r'https://x.com/\w+/status/(\d+)', "\n".join(entry.split("\n\n")[1] for entry in entries))
     label = f"{number:03}"
     row = f"| [{label}](batches/{label}.md) | {len(ids)} |"
-    if path.stem != label or row not in index or not ids:
+    if path.stem != label or row not in index or not ids or len(ids) != len(entries):
         raise SystemExit(f"Check index and source count for {path.name}")
     if seen.intersection(ids) or len(set(ids)) != len(ids):
         raise SystemExit(f"Duplicate source in {path.name}")

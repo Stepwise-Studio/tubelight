@@ -26,6 +26,7 @@ Read this file, then pull in what the task needs:
 - **Platform** — use `mobile-native` and `animate-expo` for Android/Expo work. Use the appropriate desktop equivalents. Stepwise UI remains the component foundation.
 
 [Design engineering notes](references/design-notes.md) are part of the review. Read [batch 001](references/batches/001.md) for command menus, trigger-to-surface motion, hover cards or on-screen keyboards.
+Read [batch 002](references/batches/002.md) for typography, color, layout, spacing, navigation, dashboards, technical diagrams, toast timing and feature demos.
 
 ### Decisions from Tubelight reviews
 

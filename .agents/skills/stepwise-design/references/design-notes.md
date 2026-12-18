@@ -5,8 +5,11 @@ Use the relevant entries during design and review. Each entry links to its origi
 | Batch | Sources | Topics |
 | --- | ---: | --- |
 | [001](batches/001.md) | 4 | Command menu scrolling, surface morphs, hover paths, keyboard resizing |
+| [002](batches/002.md) | 12 | Data summaries, alignment, dense views, technical SVG, toasts, motion references, sidebars, spacing, feature demos, typography, color and layout |
 
 ## Updating the collection
+
+Put the submitted X link in the first paragraph under each numbered heading. Put related posts in later paragraphs so the checker counts only submissions.
 
 For each new batch, normally ten posts, keep its order and use the next three-digit filename. Deduplicate by X status ID across batches. Record the canonical author link, the observed difference, where it applies, implementation guidance, exceptions and an interaction test. Inspect the media through the full interaction, including reversal or dismissal. Mark inaccessible media pending and ask only for the missing examples. Distinguish contributor observations from additional engineering advice.
 
