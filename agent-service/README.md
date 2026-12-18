@@ -19,6 +19,8 @@ SSE4.2 (NumPy won't load), set `EMBEDDINGS=cloudflare` to embed with Workers AI 
 
 ## Run
 
+When `SUPABASE_DB_URL` is set, checkpoint storage must initialize before the service starts. If startup fails, restore database connectivity and verify migrations before restarting. Leave the URL empty only for disposable development sessions. In that mode, checkpoints and store data disappear on restart.
+
 ```bash
 .venv/bin/uvicorn app.main:app --port 8787
 curl localhost:8787/health   # {ok, llm, db, docker, composio, push}

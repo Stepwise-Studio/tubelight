@@ -46,11 +46,10 @@ async def _warm_catalog() -> None:
 async def lifespan(_: FastAPI):
     try:
         await memory.init()
-    except Exception as e:
-        log.error("Postgres memory unavailable (%s); using in-memory checkpointer and store", e)
+    except Exception:
+        log.error("Checkpoint store initialization failed. Refusing to start without configured storage.")
         await memory.close()
-        memory.config.SUPABASE_DB_URL = ""
-        await memory.init()
+        raise
     try:  # times are wrong for everyone without a zone database (slim images): say so loudly
         zoneinfo.ZoneInfo("Asia/Kolkata")
     except zoneinfo.ZoneInfoNotFoundError:
@@ -338,9 +337,10 @@ async def decide(approval_id: str, body: Decision, user: User = Depends(current_
     approval = await owned("approvals", approval_id, user, "approval")
     if approval["status"] != "pending":
         raise HTTPException(409, f"This approval was already {approval['status']}.")
+    pending = {"id": f"eq.{approval_id}", "owner_id": f"eq.{user['id']}", "status": "eq.pending"}
     run = await db.one("runs", {"id": f"eq.{approval['run_id']}"}) if approval.get("run_id") else None
     if not run or run["status"] not in ("waiting_approval", "running"):  # running: another decision is resuming it
-        await db.update("approvals", {"id": f"eq.{approval_id}"}, {"status": "expired"})
+        await db.update("approvals", pending, {"status": "expired"})
         raise HTTPException(409, "This request is no longer active, so nothing was done.")
     kind = approval.get("kind", "approval")
     allowed = {"approval": {"approve", "reject"}, "question": {"answer", "skip"}, "connect": {"connected", "skip"},
@@ -353,14 +353,19 @@ async def decide(approval_id: str, body: Decision, user: User = Depends(current_
         toolkit = approval["draft"].get("toolkit", "")
         if toolkit not in await connectors.ready(user["id"]):
             raise HTTPException(409, f"{approval['draft'].get('name', toolkit)} isn't connected yet. Finish signing in, then try again.")
-    if body.action == "approve" and approval["tool_name"] == "computer_run" and (approval.get("draft") or {}).get("sudo"):
-        if not body.secret:
-            raise HTTPException(400, "This command needs your computer's password. Type it on the card, then approve.")
-        computers.stash_password(user["id"], (body.args or approval["draft"]).get("cmd", ""), body.secret)
+    needs_password = (body.action == "approve" and approval["tool_name"] == "computer_run"
+                      and (approval.get("draft") or {}).get("sudo"))
+    if needs_password and not body.secret:
+        raise HTTPException(400, "This command needs your computer's password. Type it on the card, then approve.")
     status = "approved" if body.action in ("approve", "answer", "connected", "signed_in") else "rejected"
-    await db.update("approvals", {"id": f"eq.{approval_id}"}, {
+    # Claim the card before any side effects, even across service instances.
+    claimed = await db.update("approvals", pending, {
         "status": status, "final_args": body.args if body.action == "approve" else None,
         "note": body.note, "answer": body.answer, "decided_at": db.now()})
+    if not claimed:
+        raise HTTPException(409, "This request was already decided or expired.")
+    if needs_password:
+        computers.stash_password(user["id"], (body.args or approval["draft"]).get("cmd", ""), body.secret)
     if body.action == "answer":  # the chosen option reads as the user's reply in the thread
         await db.insert("messages", {"thread_id": approval["thread_id"], "owner_id": user["id"], "sender_type": "user",
                                      "text": body.answer.strip(), "run_id": run["id"], "meta": {"answer_to": approval_id}})
