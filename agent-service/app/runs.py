@@ -96,10 +96,23 @@ async def sweep_orphans() -> None:
 async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None, apps: list[str] | None = None,
                 lead: str | None = None,
                 trigger: str = "message", teammate_id: str | None = None, event_type: str | None = None,
-                sender: str | None = None, message_id: str | None = None, only_apps: list[str] | None = None) -> str:
+                sender: str | None = None, message_id: str | None = None, only_apps: list[str] | None = None,
+                initial_run_id: str | None = None) -> str:
     """Insert a runs row and start the graph in the background. Returns run_id."""
-    run = await db.insert("runs", {"owner_id": owner_id, "thread_id": thread_id, "trigger": trigger,
-                                   "teammate_id": teammate_id, "status": "running"})
+    # For keyed sends the server-generated message UUID doubles as the initial
+    # run's primary key. Only its insert winner may spawn the graph. Explicit
+    # /retry requests still get a fresh run, even for the same message.
+    row = {"owner_id": owner_id, "thread_id": thread_id, "trigger": trigger,
+           "teammate_id": teammate_id, "status": "running"}
+    if initial_run_id:
+        row["id"] = initial_run_id
+    try:
+        run = await db.insert("runs", row)
+    except db.DBError:
+        if initial_run_id and await db.one("runs", {"id": f"eq.{initial_run_id}", "owner_id": f"eq.{owner_id}",
+                                                    "thread_id": f"eq.{thread_id}"}):
+            return initial_run_id
+        raise
     await db.activity(owner_id, "run_start", trigger, run_id=run["id"], thread_id=thread_id, teammate_id=teammate_id)
     # A named teammate (a DM, an event, a schedule) answers; in a group, the floor plan decides (floor.py): tags are
     # evidence there, not orders ("everyone roast @dev" is for the whole group).

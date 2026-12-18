@@ -123,3 +123,11 @@ OpenAI-compatible endpoints). A bare id is an OpenRouter id. Each call falls bac
 correctly through LangChain and this graph. OpenRouter's free tier allows 50 free-model requests per day;
 a 429 posts "Daily free model limit reached. It resets at 00:00 UTC." in the thread instead of crashing.
 Groq, Gemini and Mistral are wired but untested (no keys yet).
+
+## Reliability rollout
+
+Apply [migration 0006](../supabase/migrations/0006_message_retries.sql) before updating the service, then update clients. Older clients continue to work but lack retry protection. Leave the additive columns in place if rolling back. A repeated client ID within one owner's thread returns the original message and run. A changed payload returns HTTP 409. A process crash between creating the run and launching it can still require explicit recovery.
+
+Use one background owner per database. It holds a PostgreSQL session lock. If the normal database URL uses a transaction pooler, set `BACKGROUND_DB_URL` to a direct or session-mode connection to the same database. A second owner refuses startup. Set `BACKGROUND=0` only for an auxiliary instance without scheduling or recovery. Restart the owner after session loss. Do not overlap old releases lacking the guard with the new worker.
+
+Reply bundles persist in the LangGraph store where available. Startup recovers pending replies and checks the latest preferences before sending. Push is best effort. A crash after delivery but before deletion can repeat a notification, and transport failures can still lose a push. Chat history remains authoritative.

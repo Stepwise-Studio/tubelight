@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import * as Crypto from 'expo-crypto'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError, api } from '@/lib/api'
@@ -16,8 +17,6 @@ export type ChatMessage = Message & { local?: 'sending' | 'queued' | 'failed' }
 export interface Ghost { stream_id: string; run_id: string; teammate_id: string; text: string; done: boolean; event_type?: string }
 export interface LiveStatus { run_id: string; teammate_id: string; state: LiveState; label?: string }
 export interface SendOptions { reply_to?: string | null; attachments?: Attachment[]; voiceTask?: boolean; apps?: string[] }
-
-let localSeq = 0
 
 /**
  * Everything one thread needs: paginated messages (newest first), approvals, live typing
@@ -89,7 +88,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     }
     setError(null)
     const rows = m.data as Message[]
-    setMessages((prev) => [...prev.filter((x) => x.local && !rows.some((r) => r.id === x.id)), ...rows])
+    setMessages((prev) => [...prev.filter((x) => x.local && !rows.some((r) => r.id === x.id || r.client_id === x.id)), ...rows])
     oldest.current = rows.at(-1)?.created_at ?? null
     setHasMore(rows.length === PAGE)
     setApprovals(Object.fromEntries((a.data as Approval[]).map((x) => [x.id, x])))
@@ -113,7 +112,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     setMessages((prev) => {
       if (prev.some((p) => p.id === row.id)) return prev.map((p) => (p.id === row.id ? row : p))
       if (row.sender_type === 'user') {
-        const twin = prev.findIndex((p) => p.local === 'sending' && p.text === row.text)
+        const twin = prev.findIndex((p) => p.local && p.id === row.client_id)
         if (twin >= 0) return prev.map((p, i) => (i === twin ? row : p))
       }
       return [row, ...prev]
@@ -130,8 +129,8 @@ export function useThread(threadId: string, ownerId: string | undefined) {
       if (off) return
       const saved = (v ? JSON.parse(v) : []) as Message[]
       const waiting: ChatMessage[] = queued.map((q) => ({ ...q.local, local: 'queued' }))
-      setMessages((prev) => (prev.some((x) => !x.local) ? [...waiting.filter((w) => !prev.some((p) => p.id === w.id)), ...prev]
-        : [...waiting, ...prev.filter((p) => !waiting.some((w) => w.id === p.id)), ...saved]))
+      setMessages((prev) => (prev.some((x) => !x.local) ? [...waiting.filter((w) => !prev.some((p) => p.id === w.id || p.client_id === w.id)), ...prev]
+        : [...waiting.filter((w) => !saved.some((p) => p.client_id === w.id)), ...prev.filter((p) => !waiting.some((w) => w.id === p.id)), ...saved]))
       if (saved.length) setLoading(false)
     })
     const stop = outbox.onOutbox(({ localId, sent, failed }) => setMessages((prev) => {
@@ -216,7 +215,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   /** Optimistic send. Resolves to an error message, or null when sent. */
   const send = (text: string, mentions: string[], opts: SendOptions = {}) => {
     const local: ChatMessage = {
-      id: `local-${Date.now().toString(36)}-${++localSeq}`, /* unique across restarts: queued ones outlive the app */ thread_id: threadId, owner_id: ownerId ?? '', sender_type: 'user', teammate_id: null,
+      id: `local-${Crypto.randomUUID()}`, thread_id: threadId, owner_id: ownerId ?? '', sender_type: 'user', teammate_id: null,
       text, mentions, kind: 'text',
       meta: { ...(opts.attachments?.length ? { attachments: opts.attachments } : {}), ...(opts.voiceTask ? { voice_task: true } : {}), ...(opts.apps?.length ? { apps: opts.apps } : {}) },
       reply_to: opts.reply_to ?? null, proactive: false, run_id: null, created_at: new Date().toISOString(), local: 'sending',

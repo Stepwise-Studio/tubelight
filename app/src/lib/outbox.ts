@@ -7,8 +7,8 @@ import type { Message } from './types'
 /**
  * Messages written while the server can't be reached (no data, or the home server down): kept on the phone and sent
  * in order once it answers again, like WhatsApp's clock tick. Survives restarts. A message the server refuses (a 4xx)
- * leaves the queue and shows as "Not sent". ponytail: a send whose reply was lost in transit can arrive twice; give
- * POST /messages an idempotency key if that shows up.
+ * leaves the queue and shows as "Not sent". The local ID survives retries and restarts, so a lost
+ * response cannot create a second message or run.
  */
 export interface Queued { local: Message; mentions: string[] }
 type Listener = (e: { localId: string; sent?: Message; failed?: boolean }) => void
@@ -47,7 +47,7 @@ export function onOutbox(l: Listener) {
 export const send = (q: Queued) => api<{ message: Message; run_id: string }>(`/threads/${encodeURIComponent(q.local.thread_id)}/messages`, {
   method: 'POST',
   json: {
-    text: q.local.text, mentions: q.mentions, reply_to: q.local.reply_to ?? null, attachments: q.local.meta.attachments ?? [],
+    client_id: q.local.id, text: q.local.text, mentions: q.mentions, reply_to: q.local.reply_to ?? null, attachments: q.local.meta.attachments ?? [],
     apps: q.local.meta.apps ?? [], voice_task: !!q.local.meta.voice_task,
   },
 })

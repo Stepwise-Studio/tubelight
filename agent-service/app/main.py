@@ -59,30 +59,44 @@ async def lifespan(_: FastAPI):
     except Exception as e:
         log.error("memory v2 unavailable (%s); teammates use the older notes", e)
         mem._pool = None
-    # BACKGROUND=0: a second server beside the real one (a local test): it answers requests but never sweeps runs,
-    # fires schedules or works through memory, which the real server owns (both would act on the same database).
+    from .background import ownership
+
     background = config.env("BACKGROUND", "1") != "0"
-    mem_worker = asyncio.create_task(mem.loop()) if background and mem.ready() else None
-    runs.docker_ok = await asyncio.to_thread(sandbox.available)
-    browser.ready = await asyncio.to_thread(browser.available)
-    browsers = asyncio.create_task(browser.loop()) if background and browser.ready else None
-    if background:
-        await runs.sweep_orphans()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, _dump_stacks)
-    scheduler = asyncio.create_task(events.schedule_loop()) if background else asyncio.create_task(asyncio.sleep(0))
-    warm = asyncio.create_task(_warm_catalog())  # the first Connections visit shouldn't wait on Composio
-    yield
-    warm.cancel()
-    scheduler.cancel()
-    if browsers:
-        browsers.cancel()
-        await browser.close_all()
-    if mem_worker:
-        mem_worker.cancel()
-    for t in list(runs.tasks.values()):
-        t.cancel()
-    await usage.flush()
-    await memory.close()
+    workers = []
+    browsers = None
+    try:
+        runs.docker_ok = await asyncio.to_thread(sandbox.available)
+        browser.ready = await asyncio.to_thread(browser.available)
+        dsn = config.env("BACKGROUND_DB_URL") or config.SUPABASE_DB_URL
+        async with ownership(dsn if background else "", workers):
+            try:
+                if background:
+                    async def recover():
+                        await push.recover()
+                        await runs.sweep_orphans()
+
+                    workers.append(asyncio.create_task(recover()))
+                    await workers[-1]
+                    if mem.ready():
+                        workers.append(asyncio.create_task(mem.loop()))
+                    if browser.ready:
+                        browsers = asyncio.create_task(browser.loop())
+                        workers.append(browsers)
+                    workers.append(asyncio.create_task(events.schedule_loop()))
+                asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, _dump_stacks)
+                workers.append(asyncio.create_task(_warm_catalog()))
+                yield
+            finally:
+                tasks = [*workers, *runs.tasks.values()]
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if browsers:
+                    await browser.close_all()
+                await push.shutdown()
+                await usage.flush()
+    finally:
+        await memory.close()
 
 
 def _dump_stacks() -> None:
@@ -148,6 +162,7 @@ async def templates() -> list[dict[str, Any]]:
 
 # ------------------------------------------------------------------ messages + runs
 class MessageIn(BaseModel):
+    client_id: str | None = Field(None, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     text: str
     mentions: list[str] = []
     reply_to: str | None = None
@@ -217,19 +232,43 @@ async def post_message(thread_id: str, body: MessageIn, user: User = Depends(cur
     if not body.text.strip() and not body.attachments:
         raise HTTPException(400, "Write a message first.")
     thread = await owned("threads", thread_id, user, "conversation")
-    meta = {"attachments": body.attachments} if body.attachments else {}
-    apps = await _mentioned_apps(user["id"], body.apps)
-    if apps:
-        meta["apps"] = apps
-    if body.voice_task:
-        meta["voice_task"] = True
-    message = await db.insert("messages", {"thread_id": thread_id, "owner_id": user["id"], "sender_type": "user",
-                                           "text": body.text, "mentions": body.mentions, "reply_to": body.reply_to,
-                                           "meta": meta})
+    # The first insert owns the payload. A lost response (including a concurrent
+    # replay on a different worker) must resolve to that same message and run.
+    key = {}
+    identity = {}
+    message = None
+    if body.client_id:
+        import hashlib
+
+        key = {"owner_id": f"eq.{user['id']}", "thread_id": f"eq.{thread_id}", "client_id": f"eq.{body.client_id}"}
+        payload = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":")).encode()
+        identity = {"client_id": body.client_id, "request_hash": hashlib.sha256(payload).hexdigest()}
+        message = await db.one("messages", key)
+    if not message:
+        meta = {"attachments": body.attachments} if body.attachments else {}
+        apps = await _mentioned_apps(user["id"], body.apps)
+        if apps:
+            meta["apps"] = apps
+        if body.voice_task:
+            meta["voice_task"] = True
+        try:
+            message = await db.insert("messages", {"thread_id": thread_id, "owner_id": user["id"], "sender_type": "user",
+                                                   "text": body.text, "mentions": body.mentions, "reply_to": body.reply_to,
+                                                   "meta": meta, **identity})
+        except db.DBError:
+            message = await db.one("messages", key) if key else None
+            if not message:
+                raise
+    if key and message.get("request_hash") != identity["request_hash"]:
+        raise HTTPException(409, "This message ID was already used for a different request.")
+    if message.get("run_id"):
+        return {"message": message, "run_id": message["run_id"]}
+
     prompt = await _quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
-    run_id = await runs.start(user["id"], thread_id, prompt, mentions=body.mentions, apps=apps,
-                              teammate_id=thread.get("teammate_id"), message_id=message["id"])
-    await db.update("messages", {"id": f"eq.{message['id']}"}, {"run_id": run_id})
+    run_id = await runs.start(user["id"], thread_id, prompt, mentions=body.mentions, apps=message["meta"].get("apps", []),
+                              teammate_id=thread.get("teammate_id"), message_id=message["id"],
+                              initial_run_id=message["id"] if key else None)
+    await db.update("messages", {"id": f"eq.{message['id']}", "run_id": "is.null"}, {"run_id": run_id})
     return {"message": {**message, "run_id": run_id}, "run_id": run_id}
 
 

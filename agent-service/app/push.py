@@ -25,6 +25,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from typing import Any
 from urllib.parse import quote
 
@@ -39,6 +40,7 @@ SOUNDS = ("chime", "pop", "drop", "bell", "pulse", "classic", "silent")  # app/a
 NEEDS_YOU = {"approval", "question", "connect", "alert"}
 PREFS = ("prefs",), "notify"
 
+QUEUE = ("pending_replies",)
 _pending: dict[tuple[str, str], list[dict[str, Any]]] = {}  # (owner, thread) -> replies waiting to go out together
 _tasks: set[asyncio.Task] = set()
 
@@ -227,7 +229,8 @@ async def notify(owner_id: str, title: str, body: str, thread_id: str, *, kind: 
     try:
         p = await prefs(owner_id)
     except Exception:
-        p = {"mode": "all", "sound": "chime", "chats": {}}
+        log.warning("Suppressing notification because preferences are unavailable")
+        return
     if not wanted(p, thread_id, kind):
         return
     body = genui.plain(body)
@@ -235,20 +238,60 @@ async def notify(owner_id: str, title: str, body: str, thread_id: str, *, kind: 
         data = {"thread_id": thread_id, **({"approval_id": approval_id} if approval_id else {})}
         await _send(owner_id, _message(p, title, plain(body), data, kind, approval_id or f"{thread_id}:{kind}", face(teammate)))
         return
-    key = (owner_id, thread_id)
+    # Persist only the rendering fields, never the entire teammate configuration.
+    tm = {k: teammate.get(k) for k in ("name", "handle", "avatar_shape", "color")} if teammate else None
+    item = {"id": uuid.uuid4().hex, "owner": owner_id, "thread": thread_id, "created": time.time(),
+            "title": title, "body": plain(body)[:240], "name": (teammate or {}).get("name") or title, "teammate": tm}
+    try:
+        await memory.store.aput(QUEUE, item["id"], item, index=False)
+    except Exception:
+        log.warning("Could not persist reply notification, using best-effort delivery")
+    _enqueue(item)
+
+
+def _enqueue(item: dict[str, Any]) -> None:
+    key = (item["owner"], item["thread"])
     burst = _pending.setdefault(key, [])
-    burst.append({"title": title, "body": plain(body), "name": (teammate or {}).get("name") or title, "teammate": teammate})
+    burst.append(item)
     if len(burst) == 1:
-        task = asyncio.create_task(_flush_later(owner_id, thread_id, p))
+        task = asyncio.create_task(_flush_later(*key, item["created"]))
         _tasks.add(task)
         task.add_done_callback(_tasks.discard)
 
 
-async def _flush_later(owner_id: str, thread_id: str, p: dict[str, Any]) -> None:
-    await asyncio.sleep(BUNDLE_S)
+async def recover() -> None:
+    """Called once by the background owner before accepting traffic."""
+    items = []
+    while True:
+        page = await memory.store.asearch(QUEUE, limit=200, offset=len(items))
+        items.extend(page)
+        if len(page) < 200:
+            break
+    for row in sorted(items, key=lambda r: r.value["created"]):
+        _enqueue(row.value)
+
+
+async def shutdown() -> None:
+    tasks = list(_tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    _pending.clear()
+
+
+async def _flush_later(owner_id: str, thread_id: str, created: float) -> None:
+    await asyncio.sleep(max(0, created + BUNDLE_S - time.time()))
     burst = _pending.pop((owner_id, thread_id), [])
-    if burst:
-        await _send(owner_id, bundle(p, thread_id, burst))
+    if not burst:
+        return
+    try:
+        p = await prefs(owner_id)
+        if wanted(p, thread_id, "reply"):
+            await _send(owner_id, bundle(p, thread_id, burst))
+        for item in burst:
+            await memory.store.adelete(QUEUE, item["id"])
+    except Exception:
+        log.warning("Reply notification interrupted, retaining queue for restart")
 
 
 def bundle(p: dict[str, Any], thread_id: str, burst: list[dict[str, Any]]) -> dict[str, Any]:

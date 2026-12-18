@@ -60,6 +60,7 @@ export interface Thread {
 export type MessageKind = 'text' | 'approval' | 'handoff' | 'error' | 'event' | 'question' | 'connect' | 'signin'
 
 export interface Message {
+  client_id?: string | null
   id: string
   thread_id: string
   owner_id: string
