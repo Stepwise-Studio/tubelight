@@ -30,6 +30,7 @@ Read [batch 002](references/batches/002.md) for typography, color, layout, spaci
 Read [batch 003](references/batches/003.md) for tactile input, work surfaces, shaders, globe selectors and accordions. **For onboarding, start with study 10, Jony Chen’s welcome card, Akhil’s favorite.** Pair one expressive, locally responsive detail with a real example of the first gesture. Keep instructions and controls still.
 Read [batch 004](references/batches/004.md) for dark controls, shared elements, charts, translucent color, optical alignment and agent status. For desktop agent workspaces start with Monocode (study 7). For release pages start with the scroll-linked changelog (study 10). Both are personal picks.
 Read [batch 005](references/batches/005.md) for workspace layout, tooltips, tab counts, toasts and token audits. **For agent composers start with study 9.** Keep the draft usable through mentions, approvals, running tasks and queued follow-ups. Study 8 covers Akhil’s preference for grass textures with coherent motion.
+Read [batch 006](references/batches/006.md) for mobile viewport sizing, icon swaps, navigation gaps, agent action cards, filenames and panel reveals. Akhil prefers Jay Dwivedi’s light raised shadow (study 2) and the split-card accordion for single-open groups (study 6).
 
 ### Decisions from Tubelight reviews
 

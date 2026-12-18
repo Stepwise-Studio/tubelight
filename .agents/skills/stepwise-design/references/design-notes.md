@@ -9,6 +9,7 @@ Use the relevant entries during design and review. Each entry links to its origi
 | [003](batches/003.md) | 10 | Scroll resistance, invoices, blending, sidebar, shaders, onboarding, workspaces, globe, accordion and tactile lettering |
 | [004](batches/004.md) | 10 | Cloud Lab, dark controls, signing, shared elements, charts, alpha, Monocode, optical alignment, agent status and changelogs |
 | [005](batches/005.md) | 10 | Footers, Monocode, maps, tab counts, tooltips, Undo, token audits, grass, agent composer and interrupt-ui |
+| [006](batches/006.md) | 10 | Patterns, shadow layers, viewport units, icon swaps, nav gaps, split accordion, portraits, agent controls, filenames and panels |
 
 ## Updating the collection
 
