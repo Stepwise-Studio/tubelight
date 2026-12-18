@@ -7,6 +7,7 @@ Use the relevant entries during design and review. Each entry links to its origi
 | [001](batches/001.md) | 4 | Command menu scrolling, surface morphs, hover paths, keyboard resizing |
 | [002](batches/002.md) | 12 | Data summaries, alignment, dense views, technical SVG, toasts, motion references, sidebars, spacing, feature demos, typography, color and layout |
 | [003](batches/003.md) | 10 | Scroll resistance, invoices, blending, sidebar, shaders, onboarding, workspaces, globe, accordion and tactile lettering |
+| [004](batches/004.md) | 10 | Cloud Lab, dark controls, signing, shared elements, charts, alpha, Monocode, optical alignment, agent status and changelogs |
 
 ## Updating the collection
 
