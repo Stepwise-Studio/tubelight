@@ -36,6 +36,7 @@ Read [batch 008](references/batches/008.md) for mixed upload results, sidebar va
 Read [batch 009](references/batches/009.md) for agent approvals, grouped choices, glass and gradient treatments. Akhil’s QClay pick (study 8) connects the composer, voice input and multi-agent progress with a shared dot pattern.
 Read [batch 010](references/batches/010.md) for notification previews, avatar status pickers, optical weight, illustrated footers, type specimens and cross-component state checks.
 Read [batch 011](references/batches/011.md) for illustrated reveals, map onboarding, form blockers and footer transitions. Study 7 links the Swarm Cursors reference for a page that appears to build itself.
+Read [batch 012](references/batches/012.md) for stable navigation labels (study 3) and Peng Zheng’s precision date scrollbar (study 10), both personal picks. Also covers task previews and adaptive status bars.
 
 ### Decisions from Tubelight reviews
 

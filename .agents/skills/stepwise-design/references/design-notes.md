@@ -15,6 +15,7 @@ Use the relevant entries during design and review. Each entry links to its origi
 | [009](batches/009.md) | 10 | Landing pages, sidebar rails, gradients, glass, icon balance, agent approvals, group previews, QClay, sharing and plan selection |
 | [010](batches/010.md) | 10 | Permission previews, productivity, footer art, optical weight, status pickers, isometric drawing, motion, fonts, ASCII and component consistency |
 | [011](batches/011.md) | 13 | Particles, spatial scenes, maps, design systems, Swarm Cursors, payments, forms, network visuals, type and footers |
+| [012](batches/012.md) | 10 | Texture, drawings, stable hover labels, transforms, file review, materials, logos, migrations, status bars and date scrubbing |
 
 ## Updating the collection
 
