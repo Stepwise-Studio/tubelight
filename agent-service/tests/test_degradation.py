@@ -31,3 +31,22 @@ async def test_thread_locks_remain_while_held_and_are_reclaimed():
     gc.collect()
     assert "held" not in runs._locks
     assert not any(k.startswith("fixture-") for k in runs._locks)
+
+
+async def test_health_checks_live_checkpoint_pool_and_recovers(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    execute = AsyncMock(side_effect=[OSError("offline"), None])
+
+    @asynccontextmanager
+    async def connection():
+        yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(main.memory, "_pool", SimpleNamespace(connection=connection))
+    monkeypatch.setattr(main.memory, "db_ok", False)
+    assert not (await main.health())["db"]
+    execute.assert_not_awaited()
+    monkeypatch.setattr(main.memory, "db_ok", True)
+    assert not (await main.health())["db"]
+    assert (await main.health())["db"]
+    assert execute.await_count == 2

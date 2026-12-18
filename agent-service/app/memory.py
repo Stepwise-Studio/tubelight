@@ -107,6 +107,19 @@ async def init(embed_fn=embed) -> None:
     db_ok = True
 
 
+async def database_ready() -> bool:
+    """Check the live checkpoint pool without holding up liveness indefinitely."""
+    if not db_ok or _pool is None:
+        return False
+    try:
+        async with asyncio.timeout(2), _pool.connection() as conn:
+            await conn.execute("SELECT 1 FROM langgraph.checkpoints LIMIT 0")
+        return True
+    except Exception:
+        # A later probe can recover without restarting or replacing the store.
+        return False
+
+
 async def close() -> None:
     if _pool is not None:
         await _pool.close()

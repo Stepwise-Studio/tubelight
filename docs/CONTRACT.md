@@ -128,6 +128,8 @@ WORKSPACES_DIR?`. See `agent-service/.env.example`.
 
 ### Operational signals and replay
 
+The health endpoint keeps `ok` for process liveness. Check `db` for durable storage readiness. It probes the checkpoint table through the live pool with a two-second timeout and returns false for volatile storage, connection failure or timeout. It recovers on the next successful probe.
+
 The health endpoint also reports `activity_degraded`, `broadcast_degraded` and `memory_degraded`. Each flag means that this process recorded at least three failures for that subsystem over the previous minute. They reset on restart. A false flag does not prove the provider is reachable.
 
 A phone action older than three minutes is never executed automatically. After the first history snapshot, the Android client reports newly observed expired actions once. Scrolling into older history is silent.
