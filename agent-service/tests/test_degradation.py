@@ -50,3 +50,29 @@ async def test_health_checks_live_checkpoint_pool_and_recovers(monkeypatch):
     assert not (await main.health())["db"]
     assert (await main.health())["db"]
     assert execute.await_count == 2
+
+
+async def test_health_timeout_does_not_wait_for_driver_cleanup(monkeypatch):
+    cleanup = asyncio.Event()
+    calls = 0
+
+    async def stalled():
+        nonlocal calls
+        calls += 1
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await cleanup.wait()
+
+    monkeypatch.setattr(main.memory, "db_ok", True)
+    monkeypatch.setattr(main.memory, "_pool", object())
+    monkeypatch.setattr(main.memory, "_PROBE_TIMEOUT", 0.02)
+    monkeypatch.setattr(main.memory, "_check_database", stalled)
+    try:
+        async with asyncio.timeout(1):
+            assert not any(await asyncio.gather(*(main.memory.database_ready() for _ in range(5))))
+            assert not await main.memory.database_ready()
+            assert calls == 1
+    finally:
+        cleanup.set()
+        await asyncio.gather(main.memory._probe, return_exceptions=True)
