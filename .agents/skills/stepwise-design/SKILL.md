@@ -17,9 +17,22 @@ Read this file, then pull in what the task needs:
   sheets, images, empty/loading/error states), each with its mobile and desktop form. Read before building a screen.
 - `references/react-native.md` — the same system for Expo / React Native (libraries, tokens in TS, gotchas).
 
-If these skills are installed, use them for the detailed craft rules; this skill sets the taste they apply to:
-`better-ui`, `better-typography`, `better-layout`, `better-colors`, `better-writing`, `better-accessibility`,
-`make-interfaces-feel-better`, `transitions-dev`, `transitions-polish`.
+## Design dependencies and decisions
+
+[Dependency index](references/dependencies.md) lists **all 45 pinned SKILL.md files** from Emil Kowalski (23), Jakub Krehel (17) and Jakub Antalik (5), including `refine-live` and `transitions-agent`. Keep every dependency available. On a fresh checkout run `python3 scripts/dependencies.py --install` from this directory. Read the relevant entries for the task instead of loading every file into context. Treat examples as references. Do not start external services, scans, autonomous edits or paid tools simply because they appear in an upstream workflow.
+
+- **Composition and review** — start with `better-interface` or `better-ui`. Apply layout, typography, colour, writing and accessibility guidance to the actual screen. Use `viewport-audit` and `interface-review` to evaluate the result. Keep `make-interfaces-feel-better` as an additional local reference when available.
+- **Motion and input** — consult `emil-design-eng`, `gestures`, `interrupt-ui`, `better-motion` and the relevant Transitions recipe. Check `animation-performance` and `remove-animations` when an effect competes with the task.
+- **Platform** — use `mobile-native` and `animate-expo` for Android/Expo work. Use the appropriate desktop equivalents. Stepwise UI remains the component foundation.
+
+[Design engineering notes](references/design-notes.md) are part of the review. Read [batch 001](references/batches/001.md) for command menus, trigger-to-surface motion, hover cards or on-screen keyboards.
+
+### Decisions from Tubelight reviews
+
+- Establish hierarchy with ink, weight and spacing first. Remove redundant frames, repeated labels and competing actions. If text is truncated, give it a clear path to the full version. Let users inspect the work behind summary counts. Design the zero state as carefully as the busy state.
+- Centre each drawing by its visual mass. Hair, ears and shoulders can shift the apparent centre of a face. Check icons alongside text at actual size.
+- Prefer the simplest motion that preserves orientation. Slide tabs according to their relative positions. A plus can become two lines without inventing a third stroke. Check interruption, release and settling on real hardware. Remove bounce or decoration that makes a direct manipulation feel delayed.
+- Keep progressive edge blur continuous without a visible seam. Compare static, mid-scroll and settled frames. Reserve expressive colour for meaningful content, such as the Garage day summary, while surrounding controls stay quiet.
 
 ## 1. Non-negotiables (the "no AI slop" list)
 
@@ -108,6 +121,7 @@ Inter Display. Scale **12 / 13 / 15 (body) / 17 / 20 / 28 / 34**; weights **400 
 - **Radius scale:** 8 (chips, small controls) · 12 (inputs, rows, menus, inner panels) · 16 (cards) · 20 (dialogs,
   toasts, images) · 28 (bottom sheets) · full (pills, avatars, dots). Buttons: 14 (sm 34px) / 18 (md 44px) /
   20 (lg 50px).
+- **Continuous hit areas:** In contiguous lists, menus and segmented controls, put spacing inside each target. Avoid inert seams between related rows. Make the full row actionable while keeping inner controls independent. For an intentional gap between trigger and panel, bridge only the travel path. Keep unrelated controls and empty space independent.
 - **Concentric nesting:** outer radius = inner radius + padding. A 12px row inside a card with 4px padding → card 16.
 - **Space** in 4px steps: 4, 8, 12, 16, 20, 24, 32, 40, 48. Page gutters 16px (mobile) / 24–32px (desktop).
   Sections 40px apart; a heading sits 8–12px above its group.
@@ -205,3 +219,5 @@ Same tokens, same type scale, same components in both; only layout, overlay type
 - [ ] Hugeicons only, right sizes, labels on icon-only buttons.
 - [ ] Mobile: sheets, 44px targets, safe areas, keyboard never covers the field. Desktop: sidebar, column widths,
       hover/focus states, keyboard shortcuts.
+- [ ] Sweep related rows and hover cards slowly and diagonally. Verify clicks near their edges, keyboard entry, dismissal and focus return.
+- [ ] Check a visible command-menu selection leaves its neighbours still. Test surface origins and interruptions. Verify the composer with a real keyboard when relevant. Record any untested states.

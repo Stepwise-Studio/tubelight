@@ -1,0 +1,15 @@
+# Design engineering field notes
+
+Use the relevant entries during design and review. Each entry links to its original example and ends with observable checks.
+
+| Batch | Sources | Topics |
+| --- | ---: | --- |
+| [001](batches/001.md) | 4 | Command menu scrolling, surface morphs, hover paths, keyboard resizing |
+
+## Updating the collection
+
+For each new batch, normally ten posts, keep its order and use the next three-digit filename. Deduplicate by X status ID across batches. Record the canonical author link, the observed difference, where it applies, implementation guidance, exceptions and an interaction test. Inspect the media through the full interaction, including reversal or dismissal. Mark inaccessible media pending and ask only for the missing examples. Distinguish contributor observations from additional engineering advice.
+
+Keep alternative solutions when their contexts differ. When two sources disagree, prioritize the user's latest explicit direction and test the alternatives against the same interaction. Add a short routing rule to the main skill only when it changes a recurring decision. Update this index, verify links and dependency coverage, and synchronize the project and personal copies. Do not refresh pinned dependencies just because a batch arrived.
+
+Run `python3 scripts/check-notes.py` from the skill directory after each update to verify the index, counts and unique source IDs.
