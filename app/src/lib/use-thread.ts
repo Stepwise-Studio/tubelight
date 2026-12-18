@@ -10,6 +10,18 @@ import * as outbox from '@/lib/outbox'
 import { liveChannel } from '@/lib/realtime'
 import type { Approval, Attachment, DeltaEvent, DoneEvent, LiveState, Message, StatusEvent } from '@/lib/types'
 
+async function readApprovals(threadId: string) {
+  try {
+    const result = await api<{ approvals: Approval[] }>(`/v1/threads/${encodeURIComponent(threadId)}/approvals`)
+    return { data: result.approvals, error: null }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.message === 'Not Found') {
+      return supabase.from('approvals').select('*').eq('thread_id', threadId)
+    }
+    return { data: null, error }
+  }
+}
+
 /** A message as the UI holds it: DB rows plus optimistic sends. */
 /** `queued`: written while the server was out of reach; lib/outbox sends it when it's back. */
 export type ChatMessage = Message & { local?: 'sending' | 'queued' | 'failed' }
@@ -77,7 +89,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   const load = useCallback(async () => {
     const [m, a] = await Promise.all([
       messagePage(threadId).catch(() => null),
-      supabase.from('approvals').select('*').eq('thread_id', threadId),
+      readApprovals(threadId),
     ])
     if (!m || a.error) {
       // Offline with a saved copy on screen: keep showing it, like WhatsApp.
@@ -260,7 +272,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   }
 
   const refreshApprovals = async () => {
-    const { data } = await supabase.from('approvals').select('*').eq('thread_id', threadId)
+    const { data } = await readApprovals(threadId)
     if (data) setApprovals(Object.fromEntries((data as Approval[]).map((x) => [x.id, x])))
   }
 

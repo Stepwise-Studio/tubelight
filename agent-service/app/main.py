@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 
 from . import automations, browser, clock, computers, config, connectors, db, drive, events, files, followups, images, knowledge, live, llm, mem, memory, mind, passwords, phone, playbooks, push, reactions, repo, runs, sandbox, skills, sync, todos, usage, vault
 from . import computer_use as cu
-from . import history
+from . import history, workspace
 from .auth import current_user
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -226,6 +226,17 @@ async def cancel_followup(followup_id: str, user: User = Depends(current_user)):
     if not await followups.cancel(followup_id, user["id"]):
         raise HTTPException(404, "That follow-up is already gone.")
     return {"ok": True}
+
+
+@app.get("/v1/workspace")
+async def workspace_snapshot(user: User = Depends(current_user)):
+    return await workspace.snapshot(user["id"])
+
+
+@app.get("/v1/threads/{thread_id}/approvals")
+async def thread_approvals(thread_id: str, user: User = Depends(current_user)):
+    await owned("threads", thread_id, user, "conversation")
+    return {"approvals": await db.select("approvals", {"owner_id": f"eq.{user['id']}", "thread_id": f"eq.{thread_id}"})}
 
 
 @app.get("/v1/threads/{thread_id}/messages")
