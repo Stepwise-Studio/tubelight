@@ -34,6 +34,7 @@ Read [batch 006](references/batches/006.md) for mobile viewport sizing, icon swa
 Read [batch 007](references/batches/007.md) for docking, pinned tools, grid performance, tab contrast, first-line icons and theme comparisons.
 Read [batch 008](references/batches/008.md) for mixed upload results, sidebar variants, pill geometry, agent run timelines, signing and settings previews.
 Read [batch 009](references/batches/009.md) for agent approvals, grouped choices, glass and gradient treatments. Akhil’s QClay pick (study 8) connects the composer, voice input and multi-agent progress with a shared dot pattern.
+Read [batch 010](references/batches/010.md) for notification previews, avatar status pickers, optical weight, illustrated footers, type specimens and cross-component state checks.
 
 ### Decisions from Tubelight reviews
 

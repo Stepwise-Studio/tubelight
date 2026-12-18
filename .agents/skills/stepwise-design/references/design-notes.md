@@ -13,6 +13,7 @@ Use the relevant entries during design and review. Each entry links to its origi
 | [007](batches/007.md) | 10 | Underlines, dashboards, pinned tools, grid performance, docking, tab labels, design critique, platform conventions, icon alignment and themes |
 | [008](batches/008.md) | 10 | Layout shift, uploads, dashboards, themes, sidebar variants, pill geometry, agent traces, signing and settings |
 | [009](batches/009.md) | 10 | Landing pages, sidebar rails, gradients, glass, icon balance, agent approvals, group previews, QClay, sharing and plan selection |
+| [010](batches/010.md) | 10 | Permission previews, productivity, footer art, optical weight, status pickers, isometric drawing, motion, fonts, ASCII and component consistency |
 
 ## Updating the collection
 
