@@ -36,7 +36,11 @@ def run(args, database):
     choices.add_argument('--backup', type=Path)
     choices.add_argument('--restore', type=Path)
     options = parser.parse_args(args)
-    if options.backup:
-        snapshot(Path(database), options.backup)
-    else:
-        snapshot(options.restore, Path(database))
+    try:
+        if options.backup:
+            snapshot(Path(database), options.backup)
+        else:
+            snapshot(options.restore, Path(database))
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        parser.exit(1, f"Could not copy the database. {exc}\n")
+    print("Backup complete." if options.backup else "Restore complete.")

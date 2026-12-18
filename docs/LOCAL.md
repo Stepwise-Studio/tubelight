@@ -1,5 +1,13 @@
 # Tubelight local preview
 
+## Packaged preview
+
+Extract the entire archive, open a terminal in the extracted Tubelight folder and run `./Tubelight` on Linux. Keep the adjacent `_internal` directory in place. The package includes Python. There is no installer, login or hosted service. Close the terminal with Ctrl+C when finished. The browser tab alone does not stop the process.
+
+To build on your own machine, run `uv run agent-service/scripts/package_desktop.py OUTPUT_DIRECTORY`. It writes an archive for the current operating system plus its SHA-256 checksum. Only the Linux x86-64 build has been smoke-tested. The preview is unsigned.
+
+## Source checkout
+
 From a source checkout with [uv](https://docs.astral.sh/uv/) installed, run
 
 ```sh
