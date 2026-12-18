@@ -1,5 +1,7 @@
 """Supabase PostgREST + Realtime broadcast over httpx with the service role key."""
 import logging
+import time
+from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,6 +11,20 @@ from . import config
 
 log = logging.getLogger(__name__)
 _client: httpx.AsyncClient | None = None
+
+
+# Fixed-size windows, keyed by subsystem only. Never retain user IDs or exception text.
+_failures = {k: deque(maxlen=3) for k in ("activity", "broadcast", "memory")}
+
+
+def failed(subsystem: str) -> None:
+    _failures[subsystem].append(time.monotonic())
+
+
+def degraded() -> dict[str, bool]:
+    cutoff = time.monotonic() - 60
+    return {f"{name}_degraded": len(times) == times.maxlen and times[0] >= cutoff
+            for name, times in _failures.items()}
 
 
 class DBError(RuntimeError):
@@ -81,8 +97,10 @@ async def broadcast(thread_id: str, event: str, payload: dict[str, Any]) -> None
     try:
         r = await client().post("/realtime/v1/api/broadcast", json=body)
         if r.is_error:
+            failed("broadcast")
             log.warning("broadcast failed %s: %s", r.status_code, r.text[:200])
     except httpx.HTTPError as e:
+        failed("broadcast")
         log.warning("broadcast failed: %s", e)
 
 
@@ -91,4 +109,5 @@ async def activity(owner_id: str, type: str, name: str = "", **fields: Any) -> N
     try:
         await insert("activity", {"owner_id": owner_id, "type": type, "name": name, **fields})
     except (DBError, httpx.HTTPError) as e:
+        failed("activity")
         log.warning("activity insert failed: %s", e)

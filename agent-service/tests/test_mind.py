@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(not __import__("os").environ.get("TL_TEST_PG"), 
 async def unsure(owner, text="Kishore is Jayanth's friend on WhatsApp"):
     a = await episode(owner, f"{text}, I think")
     await run(owner, [a], {"entities": [{"ref": "n1", "name": "Kishore", "kind": "person"}],
-                           "facts": [{"about": "n1", "text": text, "episode": 1, "quote": "I think",
+                           "facts": [{"about": "n1", "text": text, "episode": 1, "quote": f"{text}, I think",
                                       "importance": "trivial", "lasts": "hours"}]})
     return (await mem._q("select id from mem_facts where owner = %s and text = %s", owner, text))[0]["id"]
 

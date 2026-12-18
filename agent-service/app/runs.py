@@ -1,7 +1,7 @@
 """Run lifecycle: background tasks, per-thread locks, cancel, approval resume."""
 import asyncio
 import logging
-from collections import defaultdict
+from weakref import WeakValueDictionary
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,7 +13,7 @@ from . import automations, brief, computers, db, followups, graph, knowledge, le
 
 log = logging.getLogger(__name__)
 tasks: dict[str, asyncio.Task] = {}
-_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 docker_ok = False  # set at startup
 RUN_TIMEOUT_S = 15 * 60  # a run past this is hung, not slow (sandbox commands cap at 10 minutes)
 
@@ -175,7 +175,7 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
     ctx: graph.RunCtx | None = None
     active, paused = None, False
     try:
-        async with _locks[thread_id], asyncio.timeout(RUN_TIMEOUT_S):
+        async with _locks.setdefault(thread_id, asyncio.Lock()), asyncio.timeout(RUN_TIMEOUT_S):
             ctx = await load_ctx(run_id, owner_id, thread_id, trigger, event_type)
             app = graph.build(ctx, memory.checkpointer)
             cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 100}
@@ -203,6 +203,7 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
                     await mem.log_run(owner_id, thread_id, ctx.user_name, state.values.get("messages") or [],
                                       source="journal" if tm and mind.is_memory(tm) else "chat")
                 except Exception:
+                    db.failed("memory")
                     log.exception("memory: logging the run failed")
                 if tm:
                     learn.schedule(owner_id, ctx.user_name, tm, ctx.project["id"] if ctx.project else None, run_id,

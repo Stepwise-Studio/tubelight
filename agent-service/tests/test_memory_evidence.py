@@ -9,6 +9,7 @@ def test_trivial_or_unrelated_evidence():
     source = "The theatre opens Monday"
     assert not mem._quoted("the", source, "The project is cancelled")
     assert not mem._quoted("theatre", source, "Project is cancelled")
+    assert not mem._quoted("I think", "Kishore is a friend, I think", "Kishore is a friend")
     assert not mem._quoted("day", source, "day")
     assert mem._quoted("opens Monday", source, "Opening on Monday")
 

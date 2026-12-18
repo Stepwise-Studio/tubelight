@@ -125,3 +125,9 @@ COMPOSIO_API_KEY?, APP_URL, CORS_ORIGINS (http://localhost:8081 is always allowe
 WORKSPACES_DIR?`. See `agent-service/.env.example`.
 
 `app/.env` (never committed): `EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY, EXPO_PUBLIC_AGENT_URL`.
+
+### Operational signals and replay
+
+The health endpoint also reports `activity_degraded`, `broadcast_degraded` and `memory_degraded`. Each flag means that this process recorded at least three failures for that subsystem over the previous minute. They reset on restart. A false flag does not prove the provider is reachable.
+
+A phone action older than three minutes is never executed automatically. After the first history snapshot, the Android client reports newly observed expired actions once. Scrolling into older history is silent.

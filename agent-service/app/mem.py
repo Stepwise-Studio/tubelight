@@ -213,6 +213,7 @@ async def log_episode(owner: str, source: str, text: str, *, trust: int, ref: st
                      "values (%s, %s, %s, %s, %s, %s, %s, %s) on conflict (owner, hash) do nothing",
                      owner, source, ref, speaker, trust, part, t, h)
         except Exception:
+            db.failed("memory")
             log.exception("memory: logging an episode failed")
 
 

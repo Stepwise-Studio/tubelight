@@ -134,7 +134,7 @@ async def owned(table: str, id: str, user: User, what: str) -> dict[str, Any]:
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True, "llm": any(llm.key(p) for p in llm.PROVIDERS), "db": memory.db_ok, "docker": runs.docker_ok,
-            "composio": connectors.enabled(), "push": True}
+            "composio": connectors.enabled(), "push": True, **db.degraded()}
 
 
 @app.get("/models")
