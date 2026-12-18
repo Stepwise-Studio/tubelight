@@ -25,18 +25,16 @@ Read this file, then pull in what the task needs:
 - **Motion and input** — consult `emil-design-eng`, `gestures`, `interrupt-ui`, `better-motion` and the relevant Transitions recipe. Check `animation-performance` and `remove-animations` when an effect competes with the task.
 - **Platform** — use `mobile-native` and `animate-expo` for Android/Expo work. Use the appropriate desktop equivalents. Stepwise UI remains the component foundation.
 
-[Design engineering notes](references/design-notes.md) are part of the review. Read [batch 001](references/batches/001.md) for command menus, trigger-to-surface motion, hover cards or on-screen keyboards.
-Read [batch 002](references/batches/002.md) for typography, color, layout, spacing, navigation, dashboards, technical diagrams, toast timing and feature demos.
-Read [batch 003](references/batches/003.md) for tactile input, work surfaces, shaders, globe selectors and accordions. **For onboarding, start with study 10, Jony Chen’s welcome card, Akhil’s favorite.** Pair one expressive, locally responsive detail with a real example of the first gesture. Keep instructions and controls still.
-Read [batch 004](references/batches/004.md) for dark controls, shared elements, charts, translucent color, optical alignment and agent status. For desktop agent workspaces start with Monocode (study 7). For release pages start with the scroll-linked changelog (study 10). Both are personal picks.
-Read [batch 005](references/batches/005.md) for workspace layout, tooltips, tab counts, toasts and token audits. **For agent composers start with study 9.** Keep the draft usable through mentions, approvals, running tasks and queued follow-ups. Study 8 covers Akhil’s preference for grass textures with coherent motion.
-Read [batch 006](references/batches/006.md) for mobile viewport sizing, icon swaps, navigation gaps, agent action cards, filenames and panel reveals. Akhil prefers Jay Dwivedi’s light raised shadow (study 2) and the split-card accordion for single-open groups (study 6).
-Read [batch 007](references/batches/007.md) for docking, pinned tools, grid performance, tab contrast, first-line icons and theme comparisons.
-Read [batch 008](references/batches/008.md) for mixed upload results, sidebar variants, pill geometry, agent run timelines, signing and settings previews.
-Read [batch 009](references/batches/009.md) for agent approvals, grouped choices, glass and gradient treatments. Akhil’s QClay pick (study 8) connects the composer, voice input and multi-agent progress with a shared dot pattern.
-Read [batch 010](references/batches/010.md) for notification previews, avatar status pickers, optical weight, illustrated footers, type specimens and cross-component state checks.
-Read [batch 011](references/batches/011.md) for illustrated reveals, map onboarding, form blockers and footer transitions. Study 7 links the Swarm Cursors reference for a page that appears to build itself.
-Read [batch 012](references/batches/012.md) for stable navigation labels (study 3) and Peng Zheng’s precision date scrollbar (study 10), both personal picks. Also covers task previews and adaptive status bars.
+Use the [design notes index](references/design-notes.md) to pick only the relevant studies. Read each selected study with its checks. Treat examples as guidance and record what was actually verified.
+
+**Akhil’s reference shortlist**
+
+- Onboarding — [003, study 10](references/batches/003.md), Jony Chen’s tactile lettering and selection gesture.
+- Desktop chat and release pages — [004, studies 7 and 10](references/batches/004.md), Monocode’s quiet charms and the replayable changelog.
+- Agent interactions — [005, study 9](references/batches/005.md) for composer states, [009, study 8](references/batches/009.md) for QClay voice and progress. Study 8 of batch 005 covers grass texture.
+- Surfaces — [006, studies 2 and 6](references/batches/006.md), Jay’s light shadow and the split accordion.
+- Navigation — [012, studies 3 and 10](references/batches/012.md), stable label metrics and Peng’s date scrubber.
+- Materials — [013, study 7](references/batches/013.md), Basit’s blue orb. Keep motion inside a fixed rim.
 
 ### Decisions from Tubelight reviews
 
