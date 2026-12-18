@@ -4,7 +4,7 @@
 <title>Tubelight · Local</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
 <body>
 <aside><header><strong>Tubelight</strong><small>Local</small></header>
-<button id="new">＋ New chat</button><h2>Chats</h2><nav id="chats"></nav>
+<button id="new">＋ New chat</button><button id="tasks">To-dos</button><button id="files">Vault</button><h2>Chats</h2><nav id="chats"></nav>
 <h2>Teammates</h2><nav id="crew"></nav><button id="add">＋ Add teammate</button>
 <footer><button id="model">Choose local model</button></footer></aside>
 <main><header><button id="back">‹ Chats</button><strong id="title">Inbox</strong></header>
@@ -20,4 +20,7 @@
 <dialog id="models"><form><h1>Local model</h1><p>Replies use a model on this computer. Only the selected teammate’s role and recent messages are sent to the local endpoint.</p>
 <label>Model<select name="model"></select></label><p id="modelHint" role="status"></p>
 <div><button type="button" class="cancel">Cancel</button><button class="primary">Save</button></div></form></dialog>
-</body></html>
+<dialog id="library"><header><strong id="heading"></strong><button type="button" class="cancel">Close</button></header>
+<form id="taskform"><div><input name="text" placeholder="Add a to-do" aria-label="To-do" required maxlength="500"><button class="primary">Add</button></div></form>
+<form id="fileform"><label>File up to 16 MiB<input type="file" required></label><button class="primary">Save to Vault</button></form>
+<section id="items"></section></dialog></body></html>

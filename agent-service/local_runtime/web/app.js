@@ -30,7 +30,7 @@ async function api(path, data) {
   return res.json()
 }
 function error(e) {
-  const target = $('dialog[open] form') || (document.body.classList.contains('open') ? $('main') : $('aside'))
+  const target = $('dialog[open]') || (document.body.classList.contains('open') ? $('main') : $('aside'))
   const notice = el('p', e.message === 'Failed to fetch' ? 'Connection lost. Restart Tubelight.' : e.message)
   notice.setAttribute('role', 'alert')
   document.querySelectorAll('[role=alert]').forEach(n => n.remove())
@@ -202,3 +202,68 @@ async function boot() {
   else empty('Your first teammate', 'Give them a name and a role. Your chats stay on this computer.', action('Create teammate', showPerson))
 }
 boot().catch(error)
+
+async function libraryRequest(path, options) {
+  const res = await fetch('/local/v1/' + path, {...options, headers: {
+    Authorization: 'Bearer ' + token, ...options.headers
+  }})
+  if (!res.ok) throw Error(res.status === 413 ? 'Choose a file up to 16 MiB.' : 'Could not update your library.')
+  return res
+}
+async function library(kind) {
+  const isTask = kind === 'tasks'
+  const dialog = $('#library')
+  $('#heading').textContent = isTask ? 'To-dos' : 'Vault'
+  $('#fileform').hidden = isTask
+  $('#taskform').hidden = !isTask
+  $('#items').replaceChildren()
+  if (!dialog.open) dialog.showModal()
+  const rows = await api(kind)
+  if (!dialog.open || $('#taskform').hidden === isTask) return
+  const items = $('#items')
+  if (!rows.length) items.append(el('p', isTask ? 'No to-dos yet.' : 'Your files stay on this computer.'))
+  for (const row of rows) {
+    if (isTask) {
+      const label = el('label'), input = el('input')
+      input.type = 'checkbox'
+      input.checked = !!row.done
+      input.onchange = async () => {
+        input.disabled = true
+        try {
+          await libraryRequest('tasks/' + row.id, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({done:input.checked})})
+          await library(kind)
+        } catch (e) { input.checked = !input.checked; input.disabled = false; error(e) }
+      }
+      label.append(input, document.createTextNode(row.text))
+      items.append(label)
+    } else {
+      const line = el('div')
+      line.append(action(row.name, async () => {
+        const res = await libraryRequest('files/' + row.id, {})
+        const link = el('a')
+        link.href = URL.createObjectURL(await res.blob())
+        link.download = row.name
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+      }), el('small', Math.ceil(row.size / 1024) + ' KB'), action('Remove', async () => {
+        if (!confirm('Remove ' + row.name + ' from the local Vault?')) return
+        await libraryRequest('files/' + row.id, {method:'DELETE'})
+        await library(kind)
+      }))
+      items.append(line)
+    }
+  }
+}
+for (const kind of ['tasks','files']) $('#' + kind).onclick = () => library(kind).catch(error)
+submit('#taskform', async data => {
+  await api('tasks', {text:data.get('text')})
+  $('#taskform').reset()
+  await library('tasks')
+})
+submit('#fileform', async () => {
+  const file = $('#fileform input').files[0]
+  if (file.size > 16 * 1024 * 1024) throw Error('Choose a file up to 16 MiB.')
+  await libraryRequest('files?name=' + encodeURIComponent(file.name), {method:'POST',body:file})
+  $('#fileform').reset()
+  await library('files')
+})

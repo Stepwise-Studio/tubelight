@@ -72,3 +72,42 @@ def test_model_choice_survives_restart_and_can_be_disabled(tmp_path, monkeypatch
     with session(tmp_path) as client:
         assert client.request('GET', '/local/v1/status').json()['model'] == 'test-model'
         assert client.post('/local/v1/model', json={'model': ''}).json()['model'] is None
+
+
+def test_library_reopen(tmp_path):
+    with session(tmp_path) as client:
+        task = client.post('/local/v1/tasks', json={'text': 'Test the build'}).json()['id']
+        assert client.patch('/local/v1/tasks/' + task, json={'done': True}).is_success
+        ids = [client.post('/local/v1/files', params={'name': 'test.txt'}, content=v).json()['id']
+               for v in (b'first', b'second')]
+        assert client.post('/local/v1/files?name=large', content=b'x' * (16*1024*1024 + 1)).status_code == 413
+    with session(tmp_path) as client:
+        assert client.get('/local/v1/tasks').json()[0]['done'] == 1
+        assert len(client.get('/local/v1/files').json()) == 2
+        for key, data in zip(ids, (b'first', b'second')):
+            assert client.get('/local/v1/files/' + key).content == data
+            assert client.delete('/local/v1/files/' + key).is_success
+        assert not client.get('/local/v1/files').json()
+
+
+def test_portable_backup_and_restore(tmp_path, monkeypatch):
+    from local_runtime.backup import snapshot
+    import pytest
+    monkeypatch.delenv('TL_LOCAL_MODEL', raising=False)
+    root = tmp_path / 'original'
+    with session(root) as client:
+        url = thread(client)
+        client.post(url, json={'text': 'Remember this'})
+        client.post('/local/v1/tasks', json={'text': 'Verify backup'})
+        key = client.post('/local/v1/files?name=sample', content=b'contents').json()['id']
+        backup = tmp_path / 'archive.sqlite'
+        snapshot(root / 'desktop.db', backup)
+        client.post(url, json={'text': 'After backup'})
+    with pytest.raises(FileExistsError):
+        snapshot(backup, root / 'desktop.db')
+    target = tmp_path / 'restored'
+    snapshot(backup, target / 'desktop.db')
+    with session(target) as client:
+        assert [r['text'] for r in client.get(url).json()] == ['Remember this']
+        assert client.get('/local/v1/tasks').json()[0]['text'] == 'Verify backup'
+        assert client.get('/local/v1/files/' + key).content == b'contents'

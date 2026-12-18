@@ -2,6 +2,7 @@
 import os
 import secrets
 import socket
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -13,6 +14,9 @@ from . import create_app
 def main():
     token = secrets.token_urlsafe(32)
     path = os.getenv("TL_LOCAL_DB") or Path.home() / ".tubelight" / "desktop.sqlite"
+    if sys.argv[1:]:
+        from .backup import run
+        return run(sys.argv[1:], path)
     app = create_app(path, token)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

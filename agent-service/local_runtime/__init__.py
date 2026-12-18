@@ -275,6 +275,8 @@ def create_app(db_path: str | Path, token: str) -> FastAPI:
             db.execute("UPDATE threads SET updated_at=? WHERE id=?", (stamp, thread_id))
             return receipt(db, message_id)
 
+    from .library import register
+    register(api, lambda: database(path))
     app.include_router(api)
     assets = Path(__file__).resolve().parents[1] / "app"
     for name in ("faces", "fonts"):

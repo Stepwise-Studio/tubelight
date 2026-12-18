@@ -21,3 +21,17 @@ The endpoint must be on loopback. An optional `TL_LOCAL_MODEL_KEY` stays in the 
 Storage defaults to `~/.tubelight/desktop.sqlite`. Set `TL_LOCAL_DB` to choose a different file. Stop the launcher before copying the database and any adjacent WAL and SHM files. This preview stores unencrypted data on the local filesystem. Use a private account and a protected data directory.
 
 This is a single-user browser client. It has its own database and API. It does not sync with the hosted app or run its tools, schedules, memory or approval engine. Native desktop installers and Android standalone mode remain separate roadmap items.
+
+## To-dos, Vault and recovery
+
+Use **To-dos** to add, finish and reopen tasks. **Vault** stores individual files up to 16 MiB inside the database. Click the filename to download it. Files with duplicate names remain separate. Teammates do not automatically receive access.
+
+Export a consistent snapshot, including messages, tasks and Vault files. Restore into a new path and open that path to verify it before switching over.
+
+```sh
+uv run agent-service/desktop.py --backup my-backup.sqlite
+TL_LOCAL_DB=restored.sqlite uv run agent-service/desktop.py --restore my-backup.sqlite
+TL_LOCAL_DB=restored.sqlite uv run agent-service/desktop.py
+```
+
+Existing destinations are never overwritten. Store backups privately. Model weights and environment variables are separate.

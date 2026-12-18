@@ -25,3 +25,4 @@ dialog label{display:block;margin:14px 0}input:not([type=checkbox]),textarea{wid
 select{display:block;width:100%;padding:12px;font:inherit;border:1px solid var(--line);border-radius:12px;background:var(--well);color:inherit}
 #model{overflow-wrap:anywhere;font-size:14px;background:var(--well)}
 #modelHint{font-size:14px;color:var(--muted)}
+#library{width:min(540px,94vw)}#library header,#items>div{display:flex;justify-content:space-between;align-items:center;gap:10px}#items>div button:first-child{min-width:0;flex:1;color:var(--accent)}#items small{white-space:nowrap}#items{margin-top:18px;overflow-wrap:anywhere}#items label:has(:checked){text-decoration:line-through;color:var(--muted)}#items input{flex-shrink:0}#taskform input{min-width:0}
