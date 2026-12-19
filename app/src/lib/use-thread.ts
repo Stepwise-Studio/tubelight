@@ -6,6 +6,7 @@ import { ApiError, api } from '@/lib/api'
 import { messagePage, PAGE } from '@/lib/history'
 import { syncNotifications } from '@/lib/phone'
 import { supabase } from '@/lib/supabase'
+import { accountKey } from './account-scope'
 import * as outbox from '@/lib/outbox'
 import { liveChannel } from '@/lib/realtime'
 import type { Approval, Attachment, DeltaEvent, DoneEvent, LiveState, Message, StatusEvent } from '@/lib/types'
@@ -138,10 +139,11 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   }, [])
 
   // The last page is kept on the phone: the chat opens at once, and offline it still shows.
-  const cacheKey = `tl.chat.${threadId}`
+  const cacheKey = ownerId ? accountKey(ownerId, `chat.${threadId}`) : null
   useEffect(() => {
+    if (!cacheKey) return
     let off = false
-    Promise.all([AsyncStorage.getItem(cacheKey).catch(() => null), outbox.queuedFor(threadId)]).then(([v, queued]) => {
+    Promise.all([AsyncStorage.getItem(cacheKey).catch(() => null), outbox.queuedFor(threadId, ownerId)]).then(([v, queued]) => {
       if (off) return
       const saved = (v ? JSON.parse(v) : []) as Message[]
       const waiting: ChatMessage[] = queued.map((q) => ({ ...q.local, local: 'queued' }))
@@ -150,19 +152,21 @@ export function useThread(threadId: string, ownerId: string | undefined) {
       if (saved.length) setLoading(false)
     })
     const stop = outbox.onOutbox(({ localId, sent, failed }) => setMessages((prev) => {
+      if (sent && (sent.owner_id !== ownerId || sent.thread_id !== threadId)) return prev
       if (failed) return prev.map((p) => (p.id === localId ? { ...p, local: 'failed' } : p))
       const rest = prev.filter((p) => p.id !== localId)
       return sent && !rest.some((p) => p.id === sent.id) ? [sent, ...rest] : rest
     }))
     return () => { off = true; stop() }
-  }, [threadId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [threadId, cacheKey, ownerId])
   useEffect(() => {
+    if (!cacheKey) return
     const t = setTimeout(() => {
-      const keep = messages.filter((m) => !m.local).slice(0, PAGE)
+      const keep = messages.filter((m) => !m.local && m.owner_id === ownerId && m.thread_id === threadId).slice(0, PAGE)
       if (keep.length) AsyncStorage.setItem(cacheKey, JSON.stringify(keep)).catch(() => {})
     }, 800)
     return () => clearTimeout(t)
-  }, [messages, cacheKey])
+  }, [messages, cacheKey, ownerId, threadId])
 
   // One hook instance per thread screen (the route remounts per threadId), so no reset here.
   useEffect(() => {
@@ -219,7 +223,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     } catch (e) {
       if (outbox.unreachable(e)) {  // no connection: wait on the phone and go out when it's back
         const { local: _, ...row } = local
-        await outbox.enqueue({ local: row, mentions })
+        if (!await outbox.enqueue({ local: row, mentions })) return 'The signed-in account changed.'
         setMessages((prev) => prev.map((p) => (p.id === local.id ? { ...p, local: 'queued' } : p)))
         return null
       }

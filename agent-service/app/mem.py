@@ -821,8 +821,8 @@ async def _user_name(owner: str) -> str:
     the user entity's other names."""
     full = ""
     try:
-        r = await db.client().get(f"/auth/v1/admin/users/{owner}")
-        meta = (r.json().get("user_metadata") or {}) if r.is_success else {}
+        r = None if config.env("TL_RECORD_SOCKET") else await db.client().get(f"/auth/v1/admin/users/{owner}")
+        meta = (r.json().get("user_metadata") or {}) if r is not None and r.is_success else {}
         full = meta.get("full_name") or meta.get("name") or ""
     except Exception:
         pass

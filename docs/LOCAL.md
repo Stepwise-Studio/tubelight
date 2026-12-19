@@ -32,7 +32,7 @@ This is a single-user browser client. It has its own database and API. It does n
 
 ## To-dos, Vault and recovery
 
-Use **To-dos** to add, finish and reopen tasks. **Vault** stores individual files up to 16 MiB inside the database. Click the filename to download it. Files with duplicate names remain separate. Teammates do not automatically receive access.
+Use **To-dos** to add, finish and reopen tasks. **Vault** stores individual files up to 16 MiB in a private directory beside the database named `<database>.files`. Keep both together on a filesystem supporting hard links. On first launch, schema v2 verifies and migrates legacy inline files. Click the filename to download it. Files with duplicate names remain separate. Teammates do not automatically receive access.
 
 Export a consistent snapshot, including messages, tasks and Vault files. Restore into a new path and open that path to verify it before switching over.
 
@@ -42,4 +42,4 @@ TL_LOCAL_DB=restored.sqlite uv run agent-service/desktop.py --restore my-backup.
 TL_LOCAL_DB=restored.sqlite uv run agent-service/desktop.py
 ```
 
-Existing destinations are never overwritten. Store backups privately. Model weights and environment variables are separate.
+The backup command exports a self-contained SQLite archive including files. Pause writes and retry if files change during export. Existing destinations are never overwritten. Store backups privately. Model weights and environment variables are separate.

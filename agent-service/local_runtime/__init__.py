@@ -39,7 +39,6 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
 CREATE INDEX IF NOT EXISTS messages_reply ON messages(reply_to);
-PRAGMA user_version=1;
 """
 COLUMNS = "id,thread_id,sender_type,teammate_id,text,created_at,client_id"
 
@@ -129,7 +128,7 @@ def create_app(db_path: str | Path, token: str) -> FastAPI:
                 or target.username is not None or target.query or target.fragment):
             raise ValueError("TL_LOCAL_MODEL_URL must be a loopback API base URL")
     with database(path) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] > 1:
+        if db.execute("PRAGMA user_version").fetchone()[0] > 2:
             raise RuntimeError("This database requires a newer version of Tubelight")
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(SCHEMA)
@@ -276,7 +275,7 @@ def create_app(db_path: str | Path, token: str) -> FastAPI:
             return receipt(db, message_id)
 
     from .library import register
-    register(api, lambda: database(path))
+    register(api, lambda: database(path), path)
     app.include_router(api)
     assets = Path(__file__).resolve().parents[1] / "app"
     for name in ("faces", "fonts"):

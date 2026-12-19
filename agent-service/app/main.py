@@ -23,6 +23,8 @@ from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import AwareDatetime, BaseModel, Field
 
+from .attachment_routes import router as attachment_router
+from .pairing import router as pairing_router
 from . import automations, browser, clock, computers, config, connectors, db, drive, events, files, followups, images, knowledge, live, llm, mem, memory, mind, passwords, phone, playbooks, push, reactions, repo, runs, sandbox, skills, sync, todos, usage, vault
 from . import computer_use as cu
 from . import history, workspace
@@ -45,6 +47,8 @@ async def _warm_catalog() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    from . import identity
+    identity.discovery()  # validate before starting storage or background workers
     try:
         await memory.init()
     except Exception:
@@ -97,6 +101,7 @@ async def lifespan(_: FastAPI):
                 await push.shutdown()
                 await usage.flush()
     finally:
+        await identity.close()
         await memory.close()
 
 
@@ -108,6 +113,8 @@ def _dump_stacks() -> None:
 
 
 app = FastAPI(title="Tubelight agent service", lifespan=lifespan)
+app.include_router(attachment_router)
+app.include_router(pairing_router)
 # The home server's uplink is slow: compress anything sizeable (the app catalog shrinks ~5x).
 # Media is already compressed (and video needs plain byte ranges): vault files pass through as they are.
 app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(
@@ -131,6 +138,12 @@ async def owned(table: str, id: str, user: User, what: str) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ meta
+@app.get("/v1/instance")
+async def instance_info():
+    from . import identity
+    return identity.discovery()
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True, "llm": any(llm.key(p) for p in llm.PROVIDERS), "db": await memory.database_ready(), "docker": runs.docker_ok,

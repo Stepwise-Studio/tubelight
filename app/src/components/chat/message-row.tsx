@@ -14,7 +14,7 @@ import { openAutomation, openAutomationOfRun } from '@/lib/automations'
 import { copied, fullTime, plainText, stripCues } from '@/lib/format'
 import { appToken, mentionParts } from '@/lib/mentions'
 import { Phone, phoneLabel, runPhoneAction, type PhoneAction } from '@/lib/phone'
-import { supabase } from '@/lib/supabase'
+import { attachmentUrl, useAttachmentUrl } from '@/lib/attachments'
 import type { Approval, Attachment, Teammate } from '@/lib/types'
 import type { ChatMessage, Ghost, LiveStatus } from '@/lib/use-thread'
 import { useTeammate } from '@/lib/workspace'
@@ -490,18 +490,8 @@ function ReplyQuote({ id, target }: { id: string; target?: ChatMessage | null })
   )
 }
 
-const signed = new Map<string, string>()
 function useSignedUrl(path: string) {
-  const [url, setUrl] = useState(signed.get(path))
-  useEffect(() => {
-    if (url) return
-    let on = true
-    supabase.storage.from('attachments').createSignedUrl(path, 60 * 60 * 24).then(({ data }) => {
-      if (data?.signedUrl && on) { signed.set(path, data.signedUrl); setUrl(data.signedUrl) }
-    })
-    return () => { on = false }
-  }, [path, url])
-  return url
+  return useAttachmentUrl(path)?.url
 }
 
 function formatSize(n: number) {
@@ -571,9 +561,11 @@ function Picture({ a }: { a: Attachment }) {
 /** Tap a file to download it under its own name (Android saves it and offers to open it). */
 async function openFile(a: Attachment) {
   haptic.tap()
-  const { data, error } = await supabase.storage.from('attachments').createSignedUrl(a.path, 60 * 60, { download: a.name })
-  if (error || !data?.signedUrl) { toast({ title: `Unable to open ${a.name}`, body: error?.message, tone: 'error' }); return }
-  Linking.openURL(data.signedUrl)
+  try {
+    await Linking.openURL(await attachmentUrl(a.path, a.name))
+  } catch (e) {
+    toast({ title: `Unable to open ${a.name}`, body: (e as Error).message, tone: 'error' })
+  }
 }
 
 /** Opens a chat file in the app's viewer (download, Vault and share are there). */

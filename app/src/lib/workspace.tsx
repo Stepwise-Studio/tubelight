@@ -2,6 +2,7 @@ import { createContext, use, useCallback, useEffect, useRef, useState, type Reac
 
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
+import { accountKey } from './account-scope'
 import { api, ApiError } from './api'
 import { markThreadRead } from './history'
 import { onReturn } from './app-state'
@@ -148,13 +149,13 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     }
     for (const row of rows) if (row.data) next[row.data.thread_id] = row.data as Preview
     setPreviews(next)
-    AsyncStorage.setItem(`tl.ws.${userId}`, JSON.stringify({ t: t.data, p: p.data, m: m.data, th: th.data, a: a.data, previews: next })).catch(() => {})
+    AsyncStorage.setItem(accountKey(userId, 'workspace'), JSON.stringify({ t: t.data, p: p.data, m: m.data, th: th.data, a: a.data, previews: next })).catch(() => {})
   }, [userId])
 
   // The last workspace is kept on the phone: the inbox shows at once on a cold start, and with no connection at all.
   useEffect(() => {
     if (!userId) return
-    AsyncStorage.getItem(`tl.ws.${userId}`).then((v) => {
+    AsyncStorage.getItem(accountKey(userId, 'workspace')).then((v) => {
       if (!v || loaded.current) return
       const c = JSON.parse(v)
       setTeammates(c.t); known.current = new Set((c.t as Teammate[]).map((x) => x.id))

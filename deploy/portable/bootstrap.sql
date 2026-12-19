@@ -1,0 +1,31 @@
+\set ON_ERROR_STOP on
+\getenv records_password TL_RECORDS_PASSWORD
+\getenv memory_password TL_MEMORY_PASSWORD
+\getenv owner TL_OWNER
+begin;
+select pg_advisory_xact_lock(102844196);
+create schema if not exists tubelight;
+create table if not exists tubelight.migrations (version int primary key, applied_at timestamptz default now());
+select not exists(select from tubelight.migrations where version=1) as first_install \gset
+\if :first_install
+create role tl_records nologin;
+create role tl_gateway login noinherit password :'records_password';
+grant tl_records to tl_gateway;
+create role tl_memory login password :'memory_password';
+\ir 001.sql
+insert into public.profiles(id, display_name) values (:'owner', 'Owner');
+insert into tubelight.migrations(version) values(1);
+\endif
+select not exists(select from tubelight.migrations where version=2) as needs_pairing \gset
+\if :needs_pairing
+\ir 002.sql
+insert into tubelight.migrations(version) values(2);
+\endif
+select exists(select from public.profiles where id=:'owner') as known_owner \gset
+\if :known_owner
+commit;
+\else
+rollback;
+\echo 'Configured owner missing. Restore the original configuration.'
+select 1/0;
+\endif

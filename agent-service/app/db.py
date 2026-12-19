@@ -34,6 +34,11 @@ class DBError(RuntimeError):
 def client() -> httpx.AsyncClient:
     global _client
     if _client is None:
+        socket = config.env("TL_RECORD_SOCKET")
+        if socket:
+            _client = httpx.AsyncClient(base_url="http://records", transport=httpx.AsyncHTTPTransport(uds=socket),
+                                        timeout=20)
+            return _client
         key = config.SUPABASE_SERVICE_ROLE_KEY
         _client = httpx.AsyncClient(
             base_url=config.SUPABASE_URL,
@@ -54,6 +59,8 @@ def _check(r: httpx.Response) -> None:
 
 async def user_timezone(user_id: str) -> str | None:
     """The IANA time zone the app stored in the user's auth metadata. Best effort."""
+    if config.env("TL_RECORD_SOCKET"):
+        return config.env("TL_TIMEZONE", "UTC")
     try:
         r = await client().get(f"/auth/v1/admin/users/{user_id}")
         return (r.json().get("user_metadata") or {}).get("timezone") if r.is_success else None
@@ -61,9 +68,13 @@ async def user_timezone(user_id: str) -> str | None:
         return None
 
 
+def _records(table: str) -> str:
+    return f"/{table}" if config.env("TL_RECORD_SOCKET") else f"/rest/v1/{table}"
+
+
 async def select(table: str, params: dict[str, str]) -> list[dict[str, Any]]:
     """params are raw PostgREST filters, e.g. {"id": "eq.x", "select": "*"}."""
-    r = await client().get(f"/rest/v1/{table}", params={"select": "*", **params})
+    r = await client().get(_records(table), params={"select": "*", **params})
     _check(r)
     return r.json()
 
@@ -74,25 +85,27 @@ async def one(table: str, params: dict[str, str]) -> dict[str, Any] | None:
 
 
 async def insert(table: str, row: dict[str, Any]) -> dict[str, Any]:
-    r = await client().post(f"/rest/v1/{table}", json=row, headers={"Prefer": "return=representation"})
+    r = await client().post(_records(table), json=row, headers={"Prefer": "return=representation"})
     _check(r)
     return r.json()[0]
 
 
 async def update(table: str, match: dict[str, str], values: dict[str, Any]) -> list[dict[str, Any]]:
     r = await client().patch(
-        f"/rest/v1/{table}", params=match, json=values, headers={"Prefer": "return=representation"}
+        _records(table), params=match, json=values, headers={"Prefer": "return=representation"}
     )
     _check(r)
     return r.json()
 
 
 async def delete(table: str, match: dict[str, str]) -> None:
-    _check(await client().delete(f"/rest/v1/{table}", params=match))
+    _check(await client().delete(_records(table), params=match))
 
 
 async def broadcast(thread_id: str, event: str, payload: dict[str, Any]) -> None:
     """Send to the private channel thread:<id>. Best effort: never breaks a run."""
+    if config.env("TL_RECORD_SOCKET"):
+        return  # Portable clients poll snapshots until event replay is available.
     body = {"messages": [{"topic": f"thread:{thread_id}", "event": event, "payload": payload, "private": True}]}
     try:
         r = await client().post("/realtime/v1/api/broadcast", json=body)

@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react'
 import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
 
+import { api, ApiError, BASE } from './api'
 import { supabase } from './supabase'
 import type { Attachment } from './types'
 
@@ -40,15 +42,55 @@ export async function pickDocuments(): Promise<Draft[]> {
   return r.canceled ? [] : r.assets.map((a) => ({ id: id(), uri: a.uri, name: a.name, mime: a.mimeType || 'application/octet-stream', size: a.size ?? 0 }))
 }
 
-/** Uploads to the private `attachments` bucket under the user's folder (RLS allows only their own). */
+function legacy(e: unknown) {
+  return e instanceof ApiError && e.status === 404 && e.message === 'Not Found'
+}
+
+/** The pre-v1 fallback is only available when the server lacks the route. */
 export async function upload(d: Draft): Promise<Attachment> {
   const { data } = await supabase.auth.getSession()
   const uid = data.session?.user.id
   if (!uid) throw new Error('Sign in again to attach files.')
   const body = await (await fetch(d.uri)).arrayBuffer()
   if (body.byteLength > MAX_BYTES) throw new Error(`${d.name} is over 25 MB.`)
+  try {
+    const stored = await api<Attachment>(`/v1/attachments?name=${encodeURIComponent(d.name)}`, {
+      method: 'POST', headers: { 'Content-Type': d.mime || 'application/octet-stream' }, body,
+    }, uid)
+    return { ...stored, name: d.name, width: d.width, height: d.height }
+  } catch (e) {
+    if (!legacy(e)) throw e
+  }
   const path = `${uid}/${id()}-${d.name.replace(/[^\w.-]+/g, '_')}`
   const { error } = await supabase.storage.from('attachments').upload(path, body, { contentType: d.mime })
   if (error) throw new Error(error.message)
   return { path, name: d.name, mime: d.mime, size: d.size || body.byteLength, width: d.width, height: d.height }
+}
+
+export async function attachmentUrl(path: string, download?: string): Promise<string> {
+  try {
+    const { url } = await api<{ url: string }>('/v1/attachments/link', { method: 'POST', json: { path, download } })
+    return url.startsWith('/v1/attachments/content/') ? BASE + url : url
+  } catch (e) {
+    if (!legacy(e)) throw e
+  }
+  const { data, error } = await supabase.storage.from('attachments').createSignedUrl(path, 600, { download })
+  if (!data?.signedUrl) throw new Error(error?.message ?? 'That file is gone.')
+  return data.signedUrl
+}
+
+export function useAttachmentUrl(path: string | null) {
+  const [item, setItem] = useState<{ path: string; url?: string; error?: string } | null>(null)
+  useEffect(() => {
+    if (!path) return
+    let active = true
+    const refresh = () => attachmentUrl(path).then(
+      url => { if (active) setItem({ path, url }) },
+      e => { if (active) setItem({ path, error: (e as Error).message }) },
+    )
+    void refresh()
+    const timer = setInterval(refresh, 9 * 60 * 1000)
+    return () => { active = false; clearInterval(timer) }
+  }, [path])
+  return item?.path === path ? item : null
 }

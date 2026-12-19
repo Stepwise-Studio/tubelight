@@ -5,6 +5,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from .file_store import FileStore
+
 
 def snapshot(source: Path, target: Path):
     source = source.expanduser().resolve(strict=True)
@@ -16,13 +18,15 @@ def snapshot(source: Path, target: Path):
         tables = {row[0] for row in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {'teammates', 'threads', 'members', 'messages', 'settings', 'tasks', 'files'} <= tables:
             raise ValueError("Expected a Tubelight desktop database")
-        if src.execute('PRAGMA user_version').fetchone()[0] != 1:
+        if src.execute('PRAGMA user_version').fetchone()[0] not in (1, 2):
             raise ValueError("Unsupported desktop schema")
         os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         try:
             with closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
                 dst.execute("PRAGMA journal_mode=DELETE")
+                if dst.execute("PRAGMA user_version").fetchone()[0] == 2:
+                    FileStore(source).embed(dst)
                 if dst.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or dst.execute('PRAGMA foreign_key_check').fetchone():
                     raise ValueError("Invalid database snapshot")
         except BaseException:

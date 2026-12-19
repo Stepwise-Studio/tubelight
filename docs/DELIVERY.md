@@ -1,0 +1,29 @@
+# Release readiness
+
+Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
+
+## Changes since the baseline
+
+- [OAuth introspection](../agent-service/app/identity.py) is an optional backend validation path for an existing identity provider with explicit subject-to-owner mappings. Supabase remains the default. This does not provision an identity provider or replace Android login, recovery or the database ownership model.
+- Android partitions queues and caches by the configured service URL, Supabase URL and owner. Old unscoped keys are preserved without replay. The next step is to persist the installation UUID from discovery during pairing, including detection of a new installation at the same URL.
+
+## Identity and infrastructure
+
+| Service | Baseline evidence | Target and acceptance |
+| --- | --- | --- |
+| Hosted login | [Android](../app/src/lib/supabase.ts) uses Supabase sessions. [FastAPI](../agent-service/app/auth.py) calls Supabase Auth and caches positive results for 300 seconds. | Put an established identity implementation behind a Tubelight interface. No replacement vendor was selected at this baseline. Prove first-owner registration, device revocation, recovery, expiry and sign-out across two devices. Make the revocation delay explicit. |
+| Local identity | [Launcher](../agent-service/local_runtime/__main__.py) creates a per-launch secret on loopback. | Keep single-user offline use account-free. Keep remote access disabled until explicitly paired. Verify restart isolation and OS credential storage. |
+| Ownership and records | [Initial schema](../supabase/migrations/0001_init.sql) references auth.users, auth.uid(), triggers and row policies. [Database client](../agent-service/app/db.py) calls PostgREST. | Preserve owner IDs, map external identities to local owners and test cross-owner denial before switching repositories to PostgreSQL. Changing the database URL alone cannot migrate accounts. |
+| Events and files | [Workspace](../app/src/lib/workspace.tsx) subscribes to Supabase changes. [Attachments](../agent-service/app/files.py) use Supabase Storage. | Test cursor replay and snapshot recovery. Verify file ownership, signed downloads, byte hashes and cleanup across mounted storage and legacy imports. |
+| Background work and notifications | [Ownership](../agent-service/app/background.py) uses a PostgreSQL session lock. [Push](../agent-service/app/push.py) uses external delivery services. | Keep one background owner, test loss and recovery, and support foreground updates without cloud credentials. Verify optional push on a real signed Android build. |
+
+## Delivery order and acceptance gaps
+
+1. **Reliability, phase 0.** [Recovery drill](RECOVERY.md), [startup tests](../agent-service/tests/test_storage_startup.py) and [retry tests](../agent-service/tests/test_message_retries.py) cover important cases. [Message insertion](../agent-service/app/main.py) and [run creation](../agent-service/app/runs.py) remain separate calls. Kill the process between them and prove durable recovery with exactly one run. Test write refusal during outages, explicit development-only volatile mode and restore of a disposable installation copy.
+2. **Client contract, phase 1.** [Versioned routes](ROUTES.md) cover workspace, messages, approvals reads and read receipts. Android still uses build-time URLs and a shared [outbox](../app/src/lib/outbox.ts). Partition caches and pending writes by installation and owner before enabling server switching. Quarantine ambiguous legacy rows. Prove one APK can switch between two installations, resume a stream and never forward an old queued message. Publish the generated client and compatibility fixtures.
+3. **Standalone, phase 2.** [Local tests](../agent-service/tests/test_local_runtime.py) cover restart, chat, model choice, tasks, files and backup. [Files](../agent-service/local_runtime/library.py) currently use SQLite BLOBs. Verify graph resume, approvals, memory, scheduling and file parity, then clean offline installation, upgrade, rollback and uninstall on Windows, macOS and Linux. Android standalone scheduling and model execution need a separate device trial.
+4. **Portable hosting, phase 3.** Complete the identity and infrastructure transitions above. Ship pinned Compose services, migrations, volumes, readiness and a reversible import. An independent tester must install from artifacts and migrate populated data without Supabase credentials on the destination. Compare IDs, counts, hashes and owner boundaries after restore.
+5. **Modules and models, phases 4–5.** Extract one package at a time with versioned interfaces and isolated fixture tests. Start with storage. Validate one eligible model end to end, including unavailable credentials, quota and cancellation. Require opt-in for cloud fallback and paid usage. Keep subscription integrations disabled unless the provider explicitly supports this application and use case.
+6. **Development workspaces, phase 6.** [Sandbox execution](../agent-service/app/sandbox.py) is only part of a development environment. Start with read-only projects. Gate execution on explicit grants and test isolated worktrees, build, tests, preview, cancellation, reviewed diff and crash cleanup on each supported platform.
+
+Before release, record artifact versions, platform, fixture, commands, actual results and rollback evidence. Feed the [contract exercise](../agent-service/scripts/stage_contract.py), recovery drill, backend suite, Android checks and package tests into CI. Compare latency, memory and provider calls with the [benchmark protocol](ROADMAP.md#benchmarks-and-rewrite-decisions) before selecting rewrites.

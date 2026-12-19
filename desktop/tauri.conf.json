@@ -1,0 +1,7 @@
+{
+  "productName": "Tubelight",
+  "version": "0.1.0",
+  "identifier": "studio.stepwise.tubelight.desktop",
+  "app": { "windows": [], "security": { "capabilities": [] } },
+  "bundle": { "active": false, "icon": ["../app/assets/images/icon.png"] }
+}

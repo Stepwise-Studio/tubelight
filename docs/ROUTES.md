@@ -107,6 +107,13 @@ See [the contract](CONTRACT.md) for behavior and the running server's `/openapi.
 | `/todos/{todo_id}` | DELETE, PATCH |
 | `/toolkits` | GET |
 | `/usage` | GET |
+| `/v1/attachments` | POST |
+| `/v1/attachments/content/{ticket}` | GET |
+| `/v1/attachments/link` | POST |
+| `/v1/instance` | GET |
+| `/v1/pairing` | POST |
+| `/v1/pairing/redeem` | POST |
+| `/v1/pairing/{pairing_id}` | DELETE |
 | `/v1/threads/{thread_id}/approvals` | GET |
 | `/v1/threads/{thread_id}/messages` | GET, POST |
 | `/v1/threads/{thread_id}/read` | PUT |

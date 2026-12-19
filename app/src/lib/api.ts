@@ -13,8 +13,11 @@ export class ApiError extends Error {
 }
 
 /** Calls agent-service as the signed-in user. Throws ApiError with a human-readable message. */
-export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}, expectedOwner?: string): Promise<T> {
   const { data } = await supabase.auth.getSession()
+  if (expectedOwner !== undefined && (!expectedOwner || data.session?.user.id !== expectedOwner)) {
+    throw new ApiError('The signed-in account changed.', 401)
+  }
   const headers = new Headers(init.headers)
   if (data.session) headers.set('Authorization', `Bearer ${data.session.access_token}`)
   if (init.json !== undefined) headers.set('Content-Type', 'application/json')
