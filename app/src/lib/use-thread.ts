@@ -1,14 +1,27 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import * as Crypto from 'expo-crypto'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ApiError, api } from '@/lib/api'
+import { messagePage, PAGE } from '@/lib/history'
 import { syncNotifications } from '@/lib/phone'
 import { supabase } from '@/lib/supabase'
+import { accountKey } from './account-scope'
 import * as outbox from '@/lib/outbox'
 import { liveChannel } from '@/lib/realtime'
 import type { Approval, Attachment, DeltaEvent, DoneEvent, LiveState, Message, StatusEvent } from '@/lib/types'
 
-const PAGE = 50
+async function readApprovals(threadId: string) {
+  try {
+    const result = await api<{ approvals: Approval[] }>(`/v1/threads/${encodeURIComponent(threadId)}/approvals`)
+    return { data: result.approvals, error: null }
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.message === 'Not Found') {
+      return supabase.from('approvals').select('*').eq('thread_id', threadId)
+    }
+    return { data: null, error }
+  }
+}
 
 /** A message as the UI holds it: DB rows plus optimistic sends. */
 /** `queued`: written while the server was out of reach; lib/outbox sends it when it's back. */
@@ -16,8 +29,6 @@ export type ChatMessage = Message & { local?: 'sending' | 'queued' | 'failed' }
 export interface Ghost { stream_id: string; run_id: string; teammate_id: string; text: string; done: boolean; event_type?: string }
 export interface LiveStatus { run_id: string; teammate_id: string; state: LiveState; label?: string }
 export interface SendOptions { reply_to?: string | null; attachments?: Attachment[]; voiceTask?: boolean; apps?: string[] }
-
-let localSeq = 0
 
 /**
  * Everything one thread needs: paginated messages (newest first), approvals, live typing
@@ -78,20 +89,20 @@ export function useThread(threadId: string, ownerId: string | undefined) {
 
   const load = useCallback(async () => {
     const [m, a] = await Promise.all([
-      supabase.from('messages').select('*').eq('thread_id', threadId).order('created_at', { ascending: false }).limit(PAGE),
-      supabase.from('approvals').select('*').eq('thread_id', threadId),
+      messagePage(threadId).catch(() => null),
+      readApprovals(threadId),
     ])
-    if (m.error || a.error) {
+    if (!m || a.error) {
       // Offline with a saved copy on screen: keep showing it, like WhatsApp.
       setMessages((prev) => { if (!prev.length) setError('Unable to load this chat. Check your connection and try again.'); return prev })
       setLoading(false)
       return
     }
     setError(null)
-    const rows = m.data as Message[]
-    setMessages((prev) => [...prev.filter((x) => x.local && !rows.some((r) => r.id === x.id)), ...rows])
-    oldest.current = rows.at(-1)?.created_at ?? null
-    setHasMore(rows.length === PAGE)
+    const rows = m.messages
+    setMessages((prev) => [...prev.filter((x) => x.local && !rows.some((r) => r.id === x.id || r.client_id === x.id)), ...rows])
+    oldest.current = m.next_cursor
+    setHasMore(!!m.next_cursor)
     setApprovals(Object.fromEntries((a.data as Approval[]).map((x) => [x.id, x])))
     setLoading(false)
   }, [threadId])
@@ -99,13 +110,18 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   const loadOlder = async () => {
     if (!hasMore || loadingOlder || !oldest.current) return
     setLoadingOlder(true)
-    const { data } = await supabase.from('messages').select('*').eq('thread_id', threadId)
-      .lt('created_at', oldest.current).order('created_at', { ascending: false }).limit(PAGE)
-    const rows = (data ?? []) as Message[]
-    if (rows.length) oldest.current = rows.at(-1)!.created_at
-    setHasMore(rows.length === PAGE)
-    setMessages((prev) => [...prev, ...rows.filter((r) => !prev.some((p) => p.id === r.id))])
-    setLoadingOlder(false)
+    const cursor = oldest.current
+    try {
+      const page = await messagePage(threadId, cursor)
+      if (oldest.current !== cursor) return // rejoined while fetching an older page
+      oldest.current = page.next_cursor
+      setHasMore(!!page.next_cursor)
+      setMessages((prev) => [...prev, ...page.messages.filter((r) => !prev.some((p) => p.id === r.id))])
+    } catch {
+      // Keep the cursor so a transient outage doesn't hide the rest of the chat.
+    } finally {
+      setLoadingOlder(false)
+    }
   }
 
   // Insert or replace a DB row; swap out the optimistic twin and the ghost it came from.
@@ -113,7 +129,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     setMessages((prev) => {
       if (prev.some((p) => p.id === row.id)) return prev.map((p) => (p.id === row.id ? row : p))
       if (row.sender_type === 'user') {
-        const twin = prev.findIndex((p) => p.local === 'sending' && p.text === row.text)
+        const twin = prev.findIndex((p) => p.local && p.id === row.client_id)
         if (twin >= 0) return prev.map((p, i) => (i === twin ? row : p))
       }
       return [row, ...prev]
@@ -123,31 +139,34 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   }, [])
 
   // The last page is kept on the phone: the chat opens at once, and offline it still shows.
-  const cacheKey = `tl.chat.${threadId}`
+  const cacheKey = ownerId ? accountKey(ownerId, `chat.${threadId}`) : null
   useEffect(() => {
+    if (!cacheKey) return
     let off = false
-    Promise.all([AsyncStorage.getItem(cacheKey).catch(() => null), outbox.queuedFor(threadId)]).then(([v, queued]) => {
+    Promise.all([AsyncStorage.getItem(cacheKey).catch(() => null), outbox.queuedFor(threadId, ownerId)]).then(([v, queued]) => {
       if (off) return
       const saved = (v ? JSON.parse(v) : []) as Message[]
       const waiting: ChatMessage[] = queued.map((q) => ({ ...q.local, local: 'queued' }))
-      setMessages((prev) => (prev.some((x) => !x.local) ? [...waiting.filter((w) => !prev.some((p) => p.id === w.id)), ...prev]
-        : [...waiting, ...prev.filter((p) => !waiting.some((w) => w.id === p.id)), ...saved]))
+      setMessages((prev) => (prev.some((x) => !x.local) ? [...waiting.filter((w) => !prev.some((p) => p.id === w.id || p.client_id === w.id)), ...prev]
+        : [...waiting.filter((w) => !saved.some((p) => p.client_id === w.id)), ...prev.filter((p) => !waiting.some((w) => w.id === p.id)), ...saved]))
       if (saved.length) setLoading(false)
     })
     const stop = outbox.onOutbox(({ localId, sent, failed }) => setMessages((prev) => {
+      if (sent && (sent.owner_id !== ownerId || sent.thread_id !== threadId)) return prev
       if (failed) return prev.map((p) => (p.id === localId ? { ...p, local: 'failed' } : p))
       const rest = prev.filter((p) => p.id !== localId)
       return sent && !rest.some((p) => p.id === sent.id) ? [sent, ...rest] : rest
     }))
     return () => { off = true; stop() }
-  }, [threadId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [threadId, cacheKey, ownerId])
   useEffect(() => {
+    if (!cacheKey) return
     const t = setTimeout(() => {
-      const keep = messages.filter((m) => !m.local).slice(0, PAGE)
+      const keep = messages.filter((m) => !m.local && m.owner_id === ownerId && m.thread_id === threadId).slice(0, PAGE)
       if (keep.length) AsyncStorage.setItem(cacheKey, JSON.stringify(keep)).catch(() => {})
     }, 800)
     return () => clearTimeout(t)
-  }, [messages, cacheKey])
+  }, [messages, cacheKey, ownerId, threadId])
 
   // One hook instance per thread screen (the route remounts per threadId), so no reset here.
   useEffect(() => {
@@ -204,7 +223,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     } catch (e) {
       if (outbox.unreachable(e)) {  // no connection: wait on the phone and go out when it's back
         const { local: _, ...row } = local
-        await outbox.enqueue({ local: row, mentions })
+        if (!await outbox.enqueue({ local: row, mentions })) return 'The signed-in account changed.'
         setMessages((prev) => prev.map((p) => (p.id === local.id ? { ...p, local: 'queued' } : p)))
         return null
       }
@@ -216,7 +235,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   /** Optimistic send. Resolves to an error message, or null when sent. */
   const send = (text: string, mentions: string[], opts: SendOptions = {}) => {
     const local: ChatMessage = {
-      id: `local-${Date.now().toString(36)}-${++localSeq}`, /* unique across restarts: queued ones outlive the app */ thread_id: threadId, owner_id: ownerId ?? '', sender_type: 'user', teammate_id: null,
+      id: `local-${Crypto.randomUUID()}`, thread_id: threadId, owner_id: ownerId ?? '', sender_type: 'user', teammate_id: null,
       text, mentions, kind: 'text',
       meta: { ...(opts.attachments?.length ? { attachments: opts.attachments } : {}), ...(opts.voiceTask ? { voice_task: true } : {}), ...(opts.apps?.length ? { apps: opts.apps } : {}) },
       reply_to: opts.reply_to ?? null, proactive: false, run_id: null, created_at: new Date().toISOString(), local: 'sending',
@@ -257,7 +276,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   }
 
   const refreshApprovals = async () => {
-    const { data } = await supabase.from('approvals').select('*').eq('thread_id', threadId)
+    const { data } = await readApprovals(threadId)
     if (data) setApprovals(Object.fromEntries((data as Approval[]).map((x) => [x.id, x])))
   }
 

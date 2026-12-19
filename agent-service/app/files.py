@@ -1,6 +1,6 @@
 """Attachments: files the user adds in the composer, turned into text any teammate model can read.
 
-Files live in the private Supabase Storage bucket `attachments` under `<owner_id>/...`. Documents are
+Files live in private object storage under `<owner_id>/...`. Documents are
 extracted to text; images are described once by a free vision model, since teammate models are text-only.
 """
 import asyncio
@@ -10,7 +10,7 @@ import logging
 import re
 from typing import Any
 
-from . import config, db, llm
+from . import blobs, llm
 
 log = logging.getLogger(__name__)
 MAX_CHARS = 20_000  # per file, so one big PDF can't crowd out the conversation
@@ -19,39 +19,32 @@ TEXT_EXT = re.compile(r"\.(txt|md|markdown|csv|tsv|json|ya?ml|toml|xml|html?|css
 
 
 async def _download(owner_id: str, path: str) -> bytes:
-    if not path.startswith(f"{owner_id}/"):  # the service key can read every folder; only ever read the caller's
-        raise PermissionError("attachment outside the user's folder")
-    r = await db.client().get(f"{config.SUPABASE_URL}/storage/v1/object/attachments/{path}")
-    r.raise_for_status()
-    return r.content
+    return await blobs.attachments().read(owner_id, path)
 
 
-async def upload(owner_id: str, name: str, data: bytes) -> dict[str, Any]:
+async def upload(owner_id: str, name: str, data: bytes, *, mime: str | None = None) -> dict[str, Any]:
     """Store a file a teammate brings (a computer's file) in the user's attachments folder, shaped like the app's."""
     import mimetypes
     import uuid
 
     safe = re.sub(r"[^\w.\- ()]", "_", name)[:120] or "file"
+    if safe in (".", ".."):
+        safe = "file"
     path = f"{owner_id}/{uuid.uuid4()}/{safe}"
-    mime = mimetypes.guess_type(safe)[0] or "application/octet-stream"
-    r = await db.client().post(f"{config.SUPABASE_URL}/storage/v1/object/attachments/{path}", content=data,
-                               headers={"Content-Type": mime, "x-upsert": "false"})
-    r.raise_for_status()
+    if not mime or not re.fullmatch(r"[\w.+-]+/[\w.+-]+", mime):
+        mime = mimetypes.guess_type(safe)[0] or "application/octet-stream"
+    await blobs.attachments().create(owner_id, path, data, mime)
     return {"path": path, "name": safe, "mime": mime, "size": len(data)}
 
 
 async def signed(owner_id: str, path: str, seconds: int = 600) -> str:
     """A short-lived link to one of the user's stored files (for a service that fetches it, like Drive's upload)."""
-    if not path.startswith(f"{owner_id}/"):
-        raise PermissionError("attachment outside the user's folder")
-    r = await db.client().post(f"{config.SUPABASE_URL}/storage/v1/object/sign/attachments/{path}", json={"expiresIn": seconds})
-    r.raise_for_status()
-    return f"{config.SUPABASE_URL}/storage/v1{r.json()['signedURL']}"
+    return await blobs.attachments().signed(owner_id, path, seconds)
 
 
 async def remove(owner_id: str, path: str) -> None:
     if path.startswith(f"{owner_id}/"):
-        await db.client().request("DELETE", f"{config.SUPABASE_URL}/storage/v1/object/attachments/{path}")
+        await blobs.attachments().remove(owner_id, path)
 
 
 def _pdf(data: bytes) -> str:

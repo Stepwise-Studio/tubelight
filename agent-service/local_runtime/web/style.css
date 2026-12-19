@@ -1,0 +1,84 @@
+@font-face{font-family:Inter;src:url(/fonts/InterDisplay-Regular.ttf)}
+@font-face{font-family:Inter;src:url(/fonts/InterDisplay-SemiBold.ttf);font-weight:600 900}
+:root{color-scheme:light dark;--canvas:light-dark(#fafafa,#101012);--panel:light-dark(white,#18181b);--well:light-dark(#efeff2,#29292e);--ink:light-dark(#18181b,#fafafa);--muted:light-dark(#62626b,#aaaab4);--line:light-dark(#e4e4e7,#323237);--accent:light-dark(#036da4,#7dd3fc);--soft:light-dark(#e0f2fe,#15354b)}
+*{box-sizing:border-box}body{font:16px/1.45 Inter,system-ui;color:var(--ink);display:grid;grid-template-columns:260px 1fr;height:100dvh;background:var(--panel);margin:0}
+aside,main{min-width:0;display:flex;flex-direction:column;overflow:auto}aside{background:var(--canvas);padding:0 16px 18px;border-right:1px solid var(--line)}
+header,button,label:has(input[type=checkbox]),form div,#compose{display:flex;align-items:center;gap:10px}
+header{min-height:68px;padding:0 10px;font-size:19px;letter-spacing:-.4px}main header{padding:0 28px;border-bottom:1px solid var(--line)}strong,button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+small,h2,footer,#notice,legend{color:var(--muted);font-size:14px;font-weight:400;letter-spacing:0}
+h2{margin:26px 10px 6px}h1{font-size:24px;letter-spacing:-.6px;margin:0 0 16px}
+button,input,textarea{color:inherit;font:inherit;border:0;border-radius:13px;background:transparent;padding:10px 13px}button{cursor:pointer;font-weight:600;transition:background .15s}button:hover,#new{background:var(--well)}button:disabled{opacity:.55;cursor:default}aside button{width:100%;text-align:left}nav button{font-weight:400}button.active,.mine{background:var(--soft)}button.active,#add{color:var(--accent)}
+.primary{background:var(--accent);color:var(--panel);border-radius:24px;padding:10px 21px}.primary:hover{filter:brightness(.9);background:var(--accent)}
+img{width:34px;height:34px;background:#a4d8fa;border-radius:50%}nav button:nth-child(3n+2) img{background:#ffcfa0}nav button:nth-child(3n) img{background:#b9dec2}
+footer{margin-top:auto;padding:22px 10px 0;overflow-wrap:anywhere}
+#feed,#compose,#notice{width:min(740px,92%);margin-inline:auto}
+#feed{overflow:auto;flex:1;padding:22px 6px;display:flex;flex-direction:column;gap:16px}
+article{max-width:82%;align-self:flex-start;overflow-wrap:anywhere;white-space:pre-wrap;background:var(--well);padding:12px 17px;border-radius:20px}
+article small{display:block;margin-bottom:4px}.mine{align-self:flex-end;background:var(--soft)}
+.empty{margin:auto;text-align:center;max-width:345px}.empty p{color:var(--muted)}.empty button{margin:auto}.empty img{width:76px;height:76px;margin-bottom:16px}
+#compose{border:1px solid var(--line);padding:8px 12px;border-radius:26px;box-shadow:0 5px 22px #00000009}#compose textarea{flex:1;min-width:0;background:transparent;resize:none}
+[hidden],#back{display:none!important}#notice{min-height:26px;text-align:center;margin-block:10px 14px}
+dialog{width:min(420px,94vw);background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:24px;padding:26px}dialog::backdrop{background:#0006}
+dialog label{display:block;margin:14px 0}input:not([type=checkbox]),textarea{width:100%;background:var(--well);margin-top:5px}fieldset{border:0;padding:0}form div{justify-content:flex-end;margin-top:18px}input[type=checkbox]{width:19px;height:19px;accent-color:var(--accent)}:focus-visible{outline:2px solid var(--accent)}
+@media(max-width:680px){body{grid-template-columns:1fr}body:not(.open) main,body.open aside{display:none}#back{display:flex!important}main header{padding:0 8px}aside{border:0}#notice{font-size:13px}}
+
+select{display:block;width:100%;padding:12px;font:inherit;border:1px solid var(--line);border-radius:12px;background:var(--well);color:inherit}
+#model{overflow-wrap:anywhere;font-size:14px;background:var(--well)}
+#modelHint{font-size:14px;color:var(--muted)}
+#library{width:min(540px,94vw)}#library header,#items>div{display:flex;justify-content:space-between;align-items:center;gap:10px}#items>div button:first-child{min-width:0;flex:1;color:var(--accent)}#items small{white-space:nowrap}#items{margin-top:18px;overflow-wrap:anywhere}#items label:has(:checked){text-decoration:line-through;color:var(--muted)}#items input{flex-shrink:0}#taskform input{min-width:0}
+
+/* A fixed glass rim with a drifting layer of light inside. */
+.orb {
+  width: 28px;
+  aspect-ratio: 1;
+  flex: none;
+  position: relative;
+  overflow: hidden;
+  border-radius: 50%;
+  background: radial-gradient(circle at 60% 64%, #619ddd, #203975 64%, #89dbff 82%);
+  box-shadow: 0 0 9px #478dff42, 0 1px 3px #15365b30;
+}
+.orb::before, .orb::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.orb::before {
+  background:
+    radial-gradient(circle at 27% 26%, white, transparent 9%),
+    radial-gradient(circle at 43% 49%, #e4ffff, transparent 6%),
+    radial-gradient(circle at 55% 58%, #fff, transparent 4%),
+    radial-gradient(circle at 77% 33%, #b8faff, transparent 7%),
+    radial-gradient(ellipse at 64% 79%, #eaffff, #5ce5ff 9%, transparent 30%),
+    conic-gradient(from 30deg, transparent, #759cff, transparent 27%, #beffff85, transparent 48%, #4d96ed, transparent 75%, #7ee8ffba, transparent);
+}
+.orb::after {
+  box-shadow: inset 0 0 0 1px #a5dcffc9, inset 1px 2px 3px #fff9, inset -2px -3px 5px #152d6e88;
+}
+@keyframes orbit { to { transform: rotate(1turn) } }
+@media (prefers-reduced-motion: no-preference) {
+  .working .orb::before { animation: orbit 5s linear infinite }
+}
+aside header small { margin-inline-start: auto }
+#feed { scrollbar-gutter: stable both-edges }
+#compose {
+  flex: none;
+  align-items: flex-end;
+  padding: 6px;
+  gap: 4px;
+  background: var(--panel);
+  box-shadow: 0 1.4px 1.3px #5b5b5b26, 0 8px 8px #4e4e4e0a, 0 16px 40px #00000005;
+}
+#compose:focus-within { border-color: var(--accent) }
+#compose textarea {
+  field-sizing: content;
+  min-height: 44px;
+  max-height: min(30dvh, 190px);
+  line-height: 24px;
+  padding-inline: 14px 6px;
+}
+#compose textarea:focus-visible { outline: none }
+#compose button { min-height: 44px }
+#notice { overflow-wrap: anywhere }
+@media (prefers-reduced-motion: reduce) { button { transition: none } }

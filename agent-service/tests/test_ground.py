@@ -106,3 +106,13 @@ async def test_the_checker_reads_the_newest_data_when_it_must_cut(monkeypatch):
     old, resumes = "old search " * 30_000, "### 15.pdf resume of Spoorthi"
     await ground.check("read all 15", old + resumes, "Spoorthi is a pick")
     assert "Spoorthi" in seen[0].split("The reply:")[0] and "CUT IN YOUR COPY ONLY" in seen[0]
+
+
+async def test_unavailable_checker_does_not_claim_full_coverage(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app import ground
+    model = AsyncMock()
+    model.ainvoke.side_effect = TimeoutError()
+    monkeypatch.setattr(ground.llm, "chat_model", lambda *a, **kw: model)
+    result = await ground.check("question", "data", "answer")
+    assert result == {"ok": True, "problems": [], "coverage": "unavailable", "reason": "timeout"}

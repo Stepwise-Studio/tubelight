@@ -8,6 +8,8 @@ import json
 import logging
 import re
 import time
+from collections import defaultdict, deque
+from threading import Lock
 from typing import Any
 
 import httpx
@@ -73,9 +75,8 @@ def _headers(provider: str) -> dict[str, str] | None:
 
 
 def fallbacks() -> list[str]:
-    ids = [m.strip() for m in config.env("LLM_FALLBACKS").split(",") if m.strip()] or \
-        [p["default"] for p in PROVIDERS.values() if p["default"]]
-    return [m for m in ids if key(parse(m)[0])]
+    configured = [m.strip() for m in config.env("LLM_FALLBACKS").split(",") if m.strip()]
+    return [m for m in configured if eligible(m)]
 
 
 GROQ_HISTORY_BUDGET = 5500
@@ -96,7 +97,55 @@ def is_free(model_id: str) -> bool:
     return model.endswith(":free") or any(m["id"] == f"openrouter:{model}" for m in _models[1])
 
 
+def eligible(model_id: str) -> bool:
+    """Whether a configured model can be dispatched without implicit paid access."""
+    provider, _ = parse(model_id)
+    return provider in PROVIDERS and bool(key(provider)) and is_free(model_id)
+
+
 _cool: dict[str, float] = {}  # model name -> when (monotonic) it's worth trying again after a 429
+
+
+# All chat callers in this process share a rolling request budget per provider.
+# Reserve at dispatch so constructing a fallback chain never spends unused slots.
+_requests: dict[str, deque[float]] = defaultdict(deque)
+_tokens: dict[tuple[str, str], deque[tuple[float, int]]] = defaultdict(deque)
+_budget_lock = Lock()
+
+
+def _reserve(provider: str, model: str, cost: int) -> bool:
+    """Atomically charge both the provider request cap and per-model token estimate."""
+    def limit(name: str, default: str = "0") -> int:
+        raw = config.env(name)
+        try:
+            return max(0, int(raw if raw != "" else default))
+        except (TypeError, ValueError):
+            log.warning("ignoring invalid %s budget", name)
+            return 0
+
+    if cost <= 0:
+        return False
+    rpm = limit(f"LLM_RPM_{provider.upper()}", config.env("LLM_RPM") or "0")
+    tpm = limit(f"LLM_TPM_{provider.upper()}", "8000" if provider == "groq" else "0")
+    if rpm <= 0 and tpm <= 0:
+        return True
+    with _budget_lock:
+        now = time.monotonic()
+        requests = _requests[provider]
+        tokens = _tokens[provider, model]
+        while requests and requests[0] <= now - 60:
+            requests.popleft()
+        while tokens and tokens[0][0] <= now - 60:
+            tokens.popleft()
+        if rpm > 0 and len(requests) >= rpm:
+            return False
+        if tpm > 0 and sum(amount for _, amount in tokens) + cost > tpm:
+            return False
+        if rpm > 0:
+            requests.append(now)
+        if tpm > 0:
+            tokens.append((now, cost))
+        return True
 
 
 def _cooldown(body: str) -> float:
@@ -132,8 +181,17 @@ class _Transport(httpx.AsyncBaseTransport):
                 content = json.dumps(body).encode()
                 headers = {k: v for k, v in request.headers.items() if k.lower() != "content-length"}
                 request = httpx.Request("POST", request.url, headers=headers, content=content, extensions=request.extensions)
-        res = await self._inner.handle_async_request(request)
         provider = usage.provider_of(request.url) if model else None
+        budget = provider
+        if model and not budget and str(request.url).startswith(PROVIDERS["azure"]["base"] + "/"):
+            budget = "azure"
+        # Estimate from the actual serialized request (including tool schemas), plus reply headroom.
+        if budget and not _reserve(budget, model, (len(request.content) + 3) // 4 + 1000):
+            # The SDK raises RateLimitError so LangChain advances to the next provider.
+            # Local refusals are neither upstream usage nor an upstream model cooldown.
+            return httpx.Response(429, request=request, headers={"x-should-retry": "false"},
+                                  json={"error": {"message": f"Local {budget} request budget exhausted"}})
+        res = await self._inner.handle_async_request(request)
         if provider and res.status_code != 429:
             usage.record(provider, model, res.status_code, res.headers)
         if res.status_code == 429 and model:
@@ -190,13 +248,13 @@ def chat_model(model: str | None = None, tools: list[BaseTool] | None = None, si
     `skip` drops the first models of the chain (a retry after an empty or cut-off reply goes to the next one).
     Tests monkeypatch this to return a scripted fake."""
     primary = model or config.DEFAULT_MODEL
-    # The default model is always the first fallback: it handles tool-heavy requests that smaller free tiers reject.
+    # Only operator-selected fallbacks may receive the conversation.
     ids: list[str] = []
-    for m in [primary, config.DEFAULT_MODEL, *fallbacks()]:
+    for m in [primary, *fallbacks()]:
         if parse(m) in [parse(i) for i in ids] or (m != primary and not key(parse(m)[0])):
             continue  # already in the chain, or a provider without a key
-        if not is_free(m):  # e.g. a teammate still set to a model that has since become paid-only: skip, don't fail
-            log.warning("skipping %s: not free", m)
+        if not eligible(m):  # e.g. a teammate still set to a model that has since become paid-only
+            log.warning("skipping %s: provider unavailable or model not eligible", m)
             continue
         ids.append(m)
     now = time.monotonic()
@@ -205,7 +263,8 @@ def chat_model(model: str | None = None, tools: list[BaseTool] | None = None, si
         # Too big for Groq's free tier: go straight to providers with bigger budgets; Groq only as a last resort.
         ids = [m for m in ids if parse(m)[0] != "groq"] + [m for m in ids if parse(m)[0] == "groq"]
     chain: list[BaseChatModel | Runnable] = []
-    ids = ids or [config.DEFAULT_MODEL]
+    if not ids:
+        raise ValueError("No eligible model. Check the selected model and provider credentials.")
     ids = ids[min(skip, len(ids) - 1):]
     for i, m in enumerate(ids):
         # A stalled or rate-limited model isn't retried when a fallback can answer: the retry only doubles the wait

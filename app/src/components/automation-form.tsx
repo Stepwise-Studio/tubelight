@@ -432,13 +432,14 @@ export function DescribeStep({ text, onText, teammateId, onTeammate }: {
     <View style={{ gap: 22 }}>
       <Text variant="title">What should happen?</Text>
       <TextInput
+        accessibilityLabel="Automation instructions"
         ref={input}
         value={text}
         onChangeText={onText}
         multiline
         maxLength={1000}
         placeholder="Every 2 hours, check my inbox and tell me what needs me"
-        placeholderTextColor={c.ink4}
+        placeholderTextColor={c.ink2}
         cursorColor={c.tube}
         selectionColor={c.tubeGlow}
         textAlignVertical="top"

@@ -22,7 +22,7 @@ import { NotifyChoices } from '@/components/notify-prefs'
 import { BANNERS, Banner, bannerOf } from '@/components/profile/banner'
 import { useTabBarInset } from '@/components/tab-bar'
 import { api } from '@/lib/api'
-import { upload } from '@/lib/attachments'
+import { upload, useAttachmentUrl } from '@/lib/attachments'
 import { identities } from '@/lib/auth'
 import { useConnections } from '@/lib/catalog'
 import { useFocusLater } from '@/lib/focus'
@@ -119,7 +119,7 @@ function Hero() {
   const [focused, setFocused] = useState(true)
   const [editing, setEditing] = useState(false)
   const [look, setLook] = useState<Look>({ banner: meta.banner as string | undefined, avatar_path: (meta.avatar_path as string | undefined) ?? null })
-  const own = useSignedUrl(look.avatar_path ?? null)
+  const own = useAttachmentUrl(look.avatar_path ?? null)?.url ?? null
 
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false) }, []))
   useEffect(() => {
@@ -176,16 +176,6 @@ function Face({ uri, size }: { uri: string | null; size: number }) {
   const { c } = useTheme()
   return uri ? <Image source={{ uri, cacheKey: uri.split('?')[0] }} style={{ width: size, height: size, borderRadius: size / 2 }} contentFit="cover" transition={150} />
     : <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: c.panel }} />
-}
-
-/** A week-long link to a file in your private `attachments` folder (your own photo). */
-function useSignedUrl(path: string | null) {
-  const [url, setUrl] = useState<string | null>(null)
-  useEffect(() => {
-    if (!path) return
-    supabase.storage.from('attachments').createSignedUrl(path, 7 * 86_400).then(({ data }) => setUrl(data?.signedUrl ?? null))
-  }, [path])
-  return path ? url : null
 }
 
 type Look = { banner?: string; avatar_path?: string | null }

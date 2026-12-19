@@ -16,15 +16,18 @@ from typing import Any, Literal
 import httpx
 import yaml
 from croniter import croniter
-from fastapi import Depends, FastAPI, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
+from .attachment_routes import router as attachment_router
+from .pairing import router as pairing_router
 from . import automations, browser, clock, computers, config, connectors, db, drive, events, files, followups, images, knowledge, live, llm, mem, memory, mind, passwords, phone, playbooks, push, reactions, repo, runs, sandbox, skills, sync, todos, usage, vault
 from . import computer_use as cu
+from . import history, workspace
 from .auth import current_user
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -44,13 +47,14 @@ async def _warm_catalog() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    from . import identity
+    identity.discovery()  # validate before starting storage or background workers
     try:
         await memory.init()
-    except Exception as e:
-        log.error("Postgres memory unavailable (%s); using in-memory checkpointer and store", e)
+    except Exception:
+        log.error("Checkpoint store initialization failed. Refusing to start without configured storage.")
         await memory.close()
-        memory.config.SUPABASE_DB_URL = ""
-        await memory.init()
+        raise
     try:  # times are wrong for everyone without a zone database (slim images): say so loudly
         zoneinfo.ZoneInfo("Asia/Kolkata")
     except zoneinfo.ZoneInfoNotFoundError:
@@ -60,30 +64,45 @@ async def lifespan(_: FastAPI):
     except Exception as e:
         log.error("memory v2 unavailable (%s); teammates use the older notes", e)
         mem._pool = None
-    # BACKGROUND=0: a second server beside the real one (a local test): it answers requests but never sweeps runs,
-    # fires schedules or works through memory, which the real server owns (both would act on the same database).
+    from .background import ownership
+
     background = config.env("BACKGROUND", "1") != "0"
-    mem_worker = asyncio.create_task(mem.loop()) if background and mem.ready() else None
-    runs.docker_ok = await asyncio.to_thread(sandbox.available)
-    browser.ready = await asyncio.to_thread(browser.available)
-    browsers = asyncio.create_task(browser.loop()) if background and browser.ready else None
-    if background:
-        await runs.sweep_orphans()
-    asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, _dump_stacks)
-    scheduler = asyncio.create_task(events.schedule_loop()) if background else asyncio.create_task(asyncio.sleep(0))
-    warm = asyncio.create_task(_warm_catalog())  # the first Connections visit shouldn't wait on Composio
-    yield
-    warm.cancel()
-    scheduler.cancel()
-    if browsers:
-        browsers.cancel()
-        await browser.close_all()
-    if mem_worker:
-        mem_worker.cancel()
-    for t in list(runs.tasks.values()):
-        t.cancel()
-    await usage.flush()
-    await memory.close()
+    workers = []
+    browsers = None
+    try:
+        runs.docker_ok = await asyncio.to_thread(sandbox.available)
+        browser.ready = await asyncio.to_thread(browser.available)
+        dsn = config.env("BACKGROUND_DB_URL") or config.SUPABASE_DB_URL
+        async with ownership(dsn if background else "", workers):
+            try:
+                if background:
+                    async def recover():
+                        await push.recover()
+                        await runs.sweep_orphans()
+
+                    workers.append(asyncio.create_task(recover()))
+                    await workers[-1]
+                    if mem.ready():
+                        workers.append(asyncio.create_task(mem.loop()))
+                    if browser.ready:
+                        browsers = asyncio.create_task(browser.loop())
+                        workers.append(browsers)
+                    workers.append(asyncio.create_task(events.schedule_loop()))
+                asyncio.get_running_loop().add_signal_handler(signal.SIGUSR1, _dump_stacks)
+                workers.append(asyncio.create_task(_warm_catalog()))
+                yield
+            finally:
+                tasks = [*workers, *runs.tasks.values()]
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                if browsers:
+                    await browser.close_all()
+                await push.shutdown()
+                await usage.flush()
+    finally:
+        await identity.close()
+        await memory.close()
 
 
 def _dump_stacks() -> None:
@@ -94,6 +113,8 @@ def _dump_stacks() -> None:
 
 
 app = FastAPI(title="Tubelight agent service", lifespan=lifespan)
+app.include_router(attachment_router)
+app.include_router(pairing_router)
 # The home server's uplink is slow: compress anything sizeable (the app catalog shrinks ~5x).
 # Media is already compressed (and video needs plain byte ranges): vault files pass through as they are.
 app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(
@@ -117,10 +138,16 @@ async def owned(table: str, id: str, user: User, what: str) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ meta
+@app.get("/v1/instance")
+async def instance_info():
+    from . import identity
+    return identity.discovery()
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
-    return {"ok": True, "llm": any(llm.key(p) for p in llm.PROVIDERS), "db": memory.db_ok, "docker": runs.docker_ok,
-            "composio": connectors.enabled(), "push": True}
+    return {"ok": True, "llm": any(llm.key(p) for p in llm.PROVIDERS), "db": await memory.database_ready(), "docker": runs.docker_ok,
+            "composio": connectors.enabled(), "push": True, **db.degraded()}
 
 
 @app.get("/models")
@@ -149,6 +176,7 @@ async def templates() -> list[dict[str, Any]]:
 
 # ------------------------------------------------------------------ messages + runs
 class MessageIn(BaseModel):
+    client_id: str | None = Field(None, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
     text: str
     mentions: list[str] = []
     reply_to: str | None = None
@@ -213,24 +241,105 @@ async def cancel_followup(followup_id: str, user: User = Depends(current_user)):
     return {"ok": True}
 
 
+@app.get("/v1/workspace")
+async def workspace_snapshot(user: User = Depends(current_user)):
+    return await workspace.snapshot(user["id"])
+
+
+class ReadThrough(BaseModel):
+    through: AwareDatetime
+
+
+@app.put("/v1/threads/{thread_id}/read")
+async def mark_thread_read(thread_id: str, body: ReadThrough, user: User = Depends(current_user)):
+    thread = await owned("threads", thread_id, user, "conversation")
+    if thread.get("last_message_at"):
+        # Never advance beyond the latest stored message, even with a fast device clock.
+        through = min(body.through, datetime.fromisoformat(thread["last_message_at"])).isoformat()
+        await db.update("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}",
+                                    "last_read_at": f"lt.{through}"}, {"last_read_at": through})
+    return {"ok": True}
+
+
+@app.get("/v1/threads/{thread_id}/approvals")
+async def thread_approvals(thread_id: str, user: User = Depends(current_user)):
+    await owned("threads", thread_id, user, "conversation")
+    return {"approvals": await db.select("approvals", {"owner_id": f"eq.{user['id']}", "thread_id": f"eq.{thread_id}"})}
+
+
+@app.get("/v1/threads/{thread_id}/messages")
+async def message_history(thread_id: str, limit: int = Query(50, ge=1, le=100),
+                          cursor: str | None = Query(None, max_length=128),
+                          user: User = Depends(current_user)) -> history.MessagePage:
+    await owned("threads", thread_id, user, "conversation")
+    return await history.page(user["id"], thread_id, limit, cursor)
+
+
+@app.post("/v1/threads/{thread_id}/messages")
 @app.post("/threads/{thread_id}/messages")
 async def post_message(thread_id: str, body: MessageIn, user: User = Depends(current_user)):
     if not body.text.strip() and not body.attachments:
         raise HTTPException(400, "Write a message first.")
     thread = await owned("threads", thread_id, user, "conversation")
-    meta = {"attachments": body.attachments} if body.attachments else {}
-    apps = await _mentioned_apps(user["id"], body.apps)
-    if apps:
-        meta["apps"] = apps
-    if body.voice_task:
-        meta["voice_task"] = True
-    message = await db.insert("messages", {"thread_id": thread_id, "owner_id": user["id"], "sender_type": "user",
-                                           "text": body.text, "mentions": body.mentions, "reply_to": body.reply_to,
-                                           "meta": meta})
+    # The first insert owns the payload. A lost response (including a concurrent
+    # replay on a different worker) must resolve to that same message and run.
+    key = {}
+    identity = {}
+    message = None
+    if body.client_id:
+        import hashlib
+
+        key = {"owner_id": f"eq.{user['id']}", "thread_id": f"eq.{thread_id}", "client_id": f"eq.{body.client_id}"}
+        payload = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":")).encode()
+        identity = {"client_id": body.client_id, "request_hash": hashlib.sha256(payload).hexdigest()}
+        message = await db.one("messages", key)
+        if not message:
+            meta = {"attachments": body.attachments} if body.attachments else {}
+            apps = await _mentioned_apps(user["id"], body.apps)
+            if apps:
+                meta["apps"] = apps
+            if body.voice_task:
+                meta["voice_task"] = True
+            receipt = await db.rpc("create_message_run", {
+                "p_owner_id": user["id"], "p_thread_id": thread_id, "p_client_id": body.client_id,
+                "p_request_hash": identity["request_hash"], "p_text": body.text,
+                "p_mentions": body.mentions, "p_reply_to": body.reply_to, "p_meta": meta,
+                "p_teammate_id": thread.get("teammate_id"),
+            })
+            message, run_id = receipt["message"], receipt["run_id"]
+            if receipt.get("conflict") or message.get("request_hash") != identity["request_hash"]:
+                raise HTTPException(409, "This message ID was already used for a different request.")
+            if receipt["created"]:
+                prompt = await _quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
+                await runs.launch(run_id, user["id"], thread_id, prompt, mentions=body.mentions,
+                                  apps=message.get("meta", {}).get("apps", []), teammate_id=thread.get("teammate_id"),
+                                  message_id=message["id"])
+            return {"message": message, "run_id": run_id}
+    if not message:
+        meta = {"attachments": body.attachments} if body.attachments else {}
+        apps = await _mentioned_apps(user["id"], body.apps)
+        if apps:
+            meta["apps"] = apps
+        if body.voice_task:
+            meta["voice_task"] = True
+        try:
+            message = await db.insert("messages", {"thread_id": thread_id, "owner_id": user["id"], "sender_type": "user",
+                                                   "text": body.text, "mentions": body.mentions, "reply_to": body.reply_to,
+                                                   "meta": meta, **identity})
+        except db.DBError:
+            message = await db.one("messages", key) if key else None
+            if not message:
+                raise
+    if key and message.get("request_hash") != identity["request_hash"]:
+        raise HTTPException(409, "This message ID was already used for a different request.")
+    if message.get("run_id"):
+        return {"message": message, "run_id": message["run_id"]}
+
     prompt = await _quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
-    run_id = await runs.start(user["id"], thread_id, prompt, mentions=body.mentions, apps=apps,
-                              teammate_id=thread.get("teammate_id"), message_id=message["id"])
-    await db.update("messages", {"id": f"eq.{message['id']}"}, {"run_id": run_id})
+    run_id = await runs.start(user["id"], thread_id, prompt, mentions=body.mentions, apps=message["meta"].get("apps", []),
+                              teammate_id=thread.get("teammate_id"), message_id=message["id"],
+                              initial_run_id=message["id"] if key else None)
+    await db.update("messages", {"id": f"eq.{message['id']}", "run_id": "is.null"}, {"run_id": run_id})
     return {"message": {**message, "run_id": run_id}, "run_id": run_id}
 
 
@@ -338,9 +447,10 @@ async def decide(approval_id: str, body: Decision, user: User = Depends(current_
     approval = await owned("approvals", approval_id, user, "approval")
     if approval["status"] != "pending":
         raise HTTPException(409, f"This approval was already {approval['status']}.")
+    pending = {"id": f"eq.{approval_id}", "owner_id": f"eq.{user['id']}", "status": "eq.pending"}
     run = await db.one("runs", {"id": f"eq.{approval['run_id']}"}) if approval.get("run_id") else None
     if not run or run["status"] not in ("waiting_approval", "running"):  # running: another decision is resuming it
-        await db.update("approvals", {"id": f"eq.{approval_id}"}, {"status": "expired"})
+        await db.update("approvals", pending, {"status": "expired"})
         raise HTTPException(409, "This request is no longer active, so nothing was done.")
     kind = approval.get("kind", "approval")
     allowed = {"approval": {"approve", "reject"}, "question": {"answer", "skip"}, "connect": {"connected", "skip"},
@@ -353,14 +463,19 @@ async def decide(approval_id: str, body: Decision, user: User = Depends(current_
         toolkit = approval["draft"].get("toolkit", "")
         if toolkit not in await connectors.ready(user["id"]):
             raise HTTPException(409, f"{approval['draft'].get('name', toolkit)} isn't connected yet. Finish signing in, then try again.")
-    if body.action == "approve" and approval["tool_name"] == "computer_run" and (approval.get("draft") or {}).get("sudo"):
-        if not body.secret:
-            raise HTTPException(400, "This command needs your computer's password. Type it on the card, then approve.")
-        computers.stash_password(user["id"], (body.args or approval["draft"]).get("cmd", ""), body.secret)
+    needs_password = (body.action == "approve" and approval["tool_name"] == "computer_run"
+                      and (approval.get("draft") or {}).get("sudo"))
+    if needs_password and not body.secret:
+        raise HTTPException(400, "This command needs your computer's password. Type it on the card, then approve.")
     status = "approved" if body.action in ("approve", "answer", "connected", "signed_in") else "rejected"
-    await db.update("approvals", {"id": f"eq.{approval_id}"}, {
+    # Claim the card before any side effects, even across service instances.
+    claimed = await db.update("approvals", pending, {
         "status": status, "final_args": body.args if body.action == "approve" else None,
         "note": body.note, "answer": body.answer, "decided_at": db.now()})
+    if not claimed:
+        raise HTTPException(409, "This request was already decided or expired.")
+    if needs_password:
+        computers.stash_password(user["id"], (body.args or approval["draft"]).get("cmd", ""), body.secret)
     if body.action == "answer":  # the chosen option reads as the user's reply in the thread
         await db.insert("messages", {"thread_id": approval["thread_id"], "owner_id": user["id"], "sender_type": "user",
                                      "text": body.answer.strip(), "run_id": run["id"], "meta": {"answer_to": approval_id}})

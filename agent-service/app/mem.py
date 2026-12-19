@@ -213,6 +213,7 @@ async def log_episode(owner: str, source: str, text: str, *, trust: int, ref: st
                      "values (%s, %s, %s, %s, %s, %s, %s, %s) on conflict (owner, hash) do nothing",
                      owner, source, ref, speaker, trust, part, t, h)
         except Exception:
+            db.failed("memory")
             log.exception("memory: logging an episode failed")
 
 
@@ -222,7 +223,7 @@ INSIDE = frozenset({
     "recall", "remember", "memory_search", "memory_why", "memory_confirm", "memory_dismiss", "memory_correct",
     "memory_merge", "todos", "alarms", "reminders", "follow_up", "automate", "app_events", "playbook", "new_chat",
     "ask_teammate", "ask_user", "connect_app", "make_document", "generate_image", "schedule_post", "phone_action",
-    "computer_windows", "computer_place_window", "computer_apps", "computer_close_app", "browser_use", "browser_signin",
+    "computer_windows", "computer_place_window", "computer_apps", "computer_close_app",
     "chat_stats", "model_usage", "search_chat"})
 
 
@@ -477,9 +478,16 @@ def _salience(g: dict[str, float], seen: int = 1) -> float:
     return 1 / (1 + math.exp(-z))
 
 
-def _quoted(quote: str, text: str) -> bool:
+def _quoted(quote: str, text: str, claim: str = "") -> bool:
     q = _norm(quote)
-    return len(q) >= 3 and q in _norm(text)
+    if len(q) < 3 or not re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", _norm(text)):
+        return False
+    # A lexical sanity check, not proof of entailment. Corrections may simply say "that's wrong".
+    def terms(value):
+        return {w for w in re.findall(r"\w+", value.casefold()) if w not in
+                {"a", "an", "the", "is", "was", "to", "of", "in", "and", "for", "it", "that", "this", "are"}}
+    evidence = terms(q)
+    return bool(evidence and (not claim or evidence.intersection(terms(claim))))
 
 
 def _day(v: Any) -> date | None:
@@ -610,7 +618,7 @@ async def apply(owner: str, plan: dict[str, Any], episodes: list[dict[str, Any]]
         if not subject and len(about) > 2 and not re.fullmatch(r"[EFn]\d+", about):  # named instead of its id
             subject = refs[about] = await _resolve(owner, {"name": about}, known)
         text, kind = str(f.get("text") or "").strip()[:400], f.get("kind") if f.get("kind") in KINDS else "trait"
-        if not ep or not subject or not text or not _quoted(str(f.get("quote") or ""), ep["text"]):
+        if not ep or not subject or not text or not _quoted(str(f.get("quote") or ""), ep["text"], text):
             out["dropped"] += 1
             continue
         if kind == "preference" and ep["trust"] < 2:  # only the user's own words set how they like things
@@ -736,11 +744,16 @@ async def consolidate(owner: str, user_name: str, limit: int = 8) -> int:
     res = await _model().ainvoke(
         [SystemMessage(PROFILE.format(user=user_name)), HumanMessage("\n\n".join(blocks))])
     plan = _parse(res.text)
+    updated = 0
     for e in stale:
-        text = str(plan.get(str(e["id"])) or "").strip()
+        text = plan.get(str(e["id"]))
+        # Partial replies must leave the previous profile and its refresh timestamp intact.
+        if not isinstance(text, str) or not text.strip():
+            continue
         await _q("update mem_entities set profile = %s, profile_at = now() where id = %s",
-                 text[:800] or "", e["id"])
-    return len(stale)
+                 text.strip()[:800], e["id"])
+        updated += 1
+    return updated
 
 
 # ------------------------------------------------------------------ linking
@@ -808,8 +821,8 @@ async def _user_name(owner: str) -> str:
     the user entity's other names."""
     full = ""
     try:
-        r = await db.client().get(f"/auth/v1/admin/users/{owner}")
-        meta = (r.json().get("user_metadata") or {}) if r.is_success else {}
+        r = None if config.env("TL_RECORD_SOCKET") else await db.client().get(f"/auth/v1/admin/users/{owner}")
+        meta = (r.json().get("user_metadata") or {}) if r is not None and r.is_success else {}
         full = meta.get("full_name") or meta.get("name") or ""
     except Exception:
         pass

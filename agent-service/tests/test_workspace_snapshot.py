@@ -1,0 +1,41 @@
+from app import db
+from tests.conftest import OWNER
+
+
+async def test_snapshot_and_approvals_are_scoped(api, env, monkeypatch):
+    fake, _ = env
+    for owner in [OWNER, "another"]:
+        await fake.insert("threads", {"owner_id": owner, "id": owner})
+        await fake.insert("approvals", {"owner_id": owner, "thread_id": owner, "kind": "approval"})
+    calls = []
+
+    async def select(table, params):
+        calls.append(table)
+        if table == "threads":
+            assert params["messages.owner_id"] == "eq." + OWNER
+            assert params["messages.limit"] == "1"
+            return [{"id": OWNER, "messages": [{"text": "latest"}]}]
+        return await fake.select(table, params)
+
+    monkeypatch.setattr(db, "select", select)
+    result = (await api.get("/v1/workspace")).json()
+    assert result["previews"] == {OWNER: {"text": "latest"}}
+    assert result["threads"] == [{"id": OWNER}]
+    assert len(calls) == 6
+    assert [a["owner_id"] for a in result["approvals"]] == [OWNER]
+    assert (await api.get("/v1/threads/another/approvals")).status_code == 404
+    assert len((await api.get(f"/v1/threads/{OWNER}/approvals")).json()["approvals"]) == 1
+
+
+async def test_receipts_are_scoped_monotonic_and_capped(api, env):
+    fake, _ = env
+    first, middle, last, future = [f"2026-12-18T00:00:0{i}+00:00" for i in range(4)]
+    for owner in (OWNER, "other"):
+        await fake.insert("threads", {"owner_id": owner, "id": owner, "last_read_at": first, "last_message_at": last})
+    path = f"/v1/threads/{OWNER}/read"
+    assert (await api.put("/v1/threads/other/read", json={"through": last})).status_code == 404
+    assert (await api.put(path, json={"through": "2026-12-18T00:00:00"})).status_code == 422
+    for at, expected in [(middle, middle), (first, middle), (middle, middle), (future, last)]:
+        assert (await api.put(path, json={"through": at})).status_code == 200
+        assert fake.rows("threads", id=OWNER)[0]["last_read_at"] == expected
+    assert fake.rows("threads", id="other")[0]["last_read_at"] == first

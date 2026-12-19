@@ -95,3 +95,42 @@ def test_drawings_read_as_their_title_in_notifications():
     assert genui.plain("```openui\nroot = Card(null, [c])") == "📊 Chart"  # still streaming, no title
     assert "BarChart(" in genui.PROMPT
 
+
+
+async def test_pending_replies_survive_restart_and_respect_new_mute(env, monkeypatch):
+    from unittest.mock import AsyncMock
+    import asyncio
+    send = AsyncMock()
+    monkeypatch.setattr(push, "_send", send)
+    await push.shutdown()
+    await push.notify(OWNER, "Tess", "hello", "dm:a")
+    await push.notify(OWNER, "Dev", "quiet", "dm:b")
+    await push.shutdown()
+    await push.set_prefs(OWNER, chats={"dm:b": "off"})
+    monkeypatch.setattr(push, "BUNDLE_S", 0)
+    await push.recover()
+    await asyncio.gather(*push._tasks)
+    send.assert_awaited_once()
+    assert send.await_args.args[1]["body"] == "hello"
+    assert not await push.memory.store.asearch(push.QUEUE)
+
+
+async def test_unknown_push_preferences_suppress_delivery(env, monkeypatch):
+    from unittest.mock import AsyncMock
+    send = AsyncMock()
+    monkeypatch.setattr(push, "_send", send)
+    monkeypatch.setattr(push, "prefs", AsyncMock(side_effect=RuntimeError))
+    await push.notify(OWNER, "Private", "message", "dm:a", kind="approval")
+    send.assert_not_awaited()
+
+
+async def test_transport_failure_retains_pending_reply(env, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from app import db
+    await push.shutdown()
+    monkeypatch.setattr(push, "BUNDLE_S", 0)
+    monkeypatch.setattr(db, "select", AsyncMock(side_effect=db.DBError("offline")))
+    await push.notify(OWNER, "Tess", "retry", "dm:recover")
+    await asyncio.gather(*push._tasks)
+    assert len(await push.memory.store.asearch(push.QUEUE)) == 1

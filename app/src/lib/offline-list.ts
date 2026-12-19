@@ -9,6 +9,7 @@ import * as Crypto from 'expo-crypto'
 import { useEffect, useSyncExternalStore } from 'react'
 import { AppState } from 'react-native'
 
+import { account, accountKey, onAccountChange } from './account-scope'
 import { ApiError, api } from '@/lib/api'
 import { onReturn } from '@/lib/app-state'
 import { toast } from '@/ui'
@@ -39,8 +40,7 @@ export function offlineList<T extends Row>(o: {
   /** Sent with an add (defaults to the whole row). */
   addBody?: (row: T) => unknown
 }) {
-  const CACHE = `${o.key}.cache`
-  const OUTBOX = `${o.key}.outbox`
+  const keys = (owner: string) => [accountKey(owner, o.key + '.cache'), accountKey(owner, o.key + '.outbox')]
   const apply = o.apply ?? ((r: T, ch: Partial<T>, at: string) => ({ ...r, ...ch, updated_at: at }))
   let server: T[] | null = null
   let outbox: Op<T>[] = []
@@ -63,14 +63,20 @@ export function offlineList<T extends Row>(o: {
     snap = { rows: has ? replay(server ?? [], outbox) : null, error: has ? null : failed, offline, unsynced: outbox.length }
     subs.forEach((f) => f())
   }
-  const persist = () => AsyncStorage.multiSet([[CACHE, JSON.stringify(server)], [OUTBOX, JSON.stringify(outbox)]]).catch(() => {})
+  const persist = () => {
+    const scope = account()
+    if (!scope) return
+    const [cache, pending] = keys(scope.owner)
+    return AsyncStorage.multiSet([[cache, JSON.stringify(server)], [pending, JSON.stringify(outbox)]]).catch(() => {})
+  }
 
   let boot: Promise<void> | null = null
   function load() {
+    const scope = account()
+    if (!scope) return Promise.resolve()
     if (boot) return boot
-    onReturn(() => { sync() })
-    AppState.addEventListener('change', (st) => { if (st === 'active' && outbox.length) sync() }) // unsent changes: at once
-    boot = AsyncStorage.multiGet([CACHE, OUTBOX]).then(([[, c], [, ob]]) => {
+    boot = AsyncStorage.multiGet(keys(scope.owner)).then(([[, c], [, ob]]) => {
+      if (scope !== account()) return
       if (server === null && c) server = JSON.parse(c)
       // (to-dos queued before this list existed kept the row under `todo`)
       const kept = (ob ? (JSON.parse(ob) as (Op<T> & { todo?: T })[]) : []).map((op) => (op.kind === 'add' && !op.row ? { kind: 'add' as const, row: op.todo! } : op))
@@ -80,27 +86,32 @@ export function offlineList<T extends Row>(o: {
     return boot
   }
 
-  function send(op: Op<T>) {
-    if (op.kind === 'add') return api(o.path, { method: 'POST', json: o.addBody ? o.addBody(op.row) : op.row })
-    if (op.kind === 'edit') return api(`${o.path}/${op.id}`, { method: 'PATCH', json: op.changes })
-    return api(`${o.path}/${op.id}`, { method: 'DELETE' })
+  function send(op: Op<T>, owner: string) {
+    if (op.kind === 'add') return api(o.path, { method: 'POST', json: o.addBody ? o.addBody(op.row) : op.row }, owner)
+    if (op.kind === 'edit') return api(`${o.path}/${op.id}`, { method: 'PATCH', json: op.changes }, owner)
+    return api(`${o.path}/${op.id}`, { method: 'DELETE' }, owner)
   }
 
   let syncing: Promise<void> | null = null
   let retry: ReturnType<typeof setTimeout> | null = null
   /** Sends what's waiting, in order, then takes the server's list. Safe to call any time. */
   function sync(): Promise<void> {
+    const scope = account()
+    if (!scope) return Promise.resolve()
     syncing ??= (async () => {
       await load()
+      if (scope !== account()) return
       if (retry) { clearTimeout(retry); retry = null }
       while (outbox.length) {
         try {
-          await send(outbox[0])
+          await send(outbox[0], scope.owner)
+          if (scope !== account()) return
           // Sent: fold it into the kept list, so the list on screen doesn't flick back to the old value until the
           // server's fresh list arrives (that showed as a to-do going todo → done → todo → done).
           server = replay(server ?? [], [outbox[0]])
         } catch (e) {
-          if (unreachable(e)) { offline = true; publish(); retry = setTimeout(sync, RETRY_MS); return }
+          if (scope !== account()) return
+          if (unreachable(e) || (e instanceof ApiError && e.status === 401)) { offline = true; publish(); retry = setTimeout(sync, RETRY_MS); return }
           if (!(e instanceof ApiError && e.status === 404)) toast({ title: `A ${o.noun} change didn’t save`, body: (e as Error).message, tone: 'error' })
         }
         outbox.shift()
@@ -108,7 +119,8 @@ export function offlineList<T extends Row>(o: {
         publish()
       }
       try {
-        const fresh = (await api<Record<string, T[]>>(o.path))[o.field]
+        const fresh = (await api<Record<string, T[]>>(o.path, {}, scope.owner))[o.field]
+        if (scope !== account()) return
         const same = !offline && !failed && JSON.stringify(fresh) === JSON.stringify(server)
         offline = false
         failed = null
@@ -116,17 +128,34 @@ export function offlineList<T extends Row>(o: {
         server = fresh
         persist()
       } catch (e) {
+        if (scope !== account()) return
         if (unreachable(e)) offline = true
         failed = (e as Error).message
       }
       publish()
-    })().finally(() => { syncing = null })
+    })().finally(() => { if (scope === account()) syncing = null })
     return syncing
   }
 
+  onReturn(() => { if (boot) sync() })
+  AppState.addEventListener('change', (st) => { if (st === 'active' && outbox.length) sync() })
+  onAccountChange((scope) => {
+    if (retry) clearTimeout(retry)
+    retry = null
+    syncing = boot = null
+    server = null
+    outbox = []
+    offline = false
+    failed = null
+    publish()
+    if (scope && subs.size) void sync()
+  })
+
   function queue(op: Op<T>) {
+    const scope = account()
+    if (!scope) return
     outbox.push(op)
-    persist()
+    void load().then(() => { if (scope === account()) persist() })
     publish()
     sync()
   }

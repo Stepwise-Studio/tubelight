@@ -1,13 +1,12 @@
 // A file from a chat (one a teammate made, or one you sent), opened in the app's own viewer: read it here, download
 // it, keep it in the Vault or share it.
 import { useLocalSearchParams } from 'expo-router'
-import { useEffect, useState } from 'react'
 import { Linking, View } from 'react-native'
 import { Download03Icon, Share08Icon, VaultIcon } from '@hugeicons/core-free-icons'
 
 import { shareItem } from '@/components/vault/actions'
 import { ViewerScreen } from '@/components/vault/viewer-screen'
-import { supabase } from '@/lib/supabase'
+import { attachmentUrl, useAttachmentUrl } from '@/lib/attachments'
 import { saveAttachment, type Viewable } from '@/lib/vault'
 import { useTheme } from '@/theme'
 import { Text, haptic, toast } from '@/ui'
@@ -15,14 +14,7 @@ import { Text, haptic, toast } from '@/ui'
 export default function ChatFile() {
   const { path, name, mime, size, pages } = useLocalSearchParams<{ path: string; name: string; mime?: string; size?: string; pages?: string }>()
   const { c } = useTheme()
-  const [src, setSrc] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    supabase.storage.from('attachments').createSignedUrl(path, 60 * 60 * 6).then(({ data, error: e }) => {
-      if (data?.signedUrl) setSrc(data.signedUrl)
-      else setError(e?.message ?? 'That file is gone.')
-    })
-  }, [path])
+  const { url: src, error } = useAttachmentUrl(path) ?? {}
   if (error) return <View style={{ flex: 1, backgroundColor: c.canvas, alignItems: 'center', justifyContent: 'center', padding: 32 }}><Text color="ink3" align="center">{error}</Text></View>
   if (!src) return <View style={{ flex: 1, backgroundColor: c.canvas }} />
   const item: Viewable = {
@@ -31,8 +23,11 @@ export default function ChatFile() {
   }
   const download = async () => {
     haptic.tap()
-    const { data } = await supabase.storage.from('attachments').createSignedUrl(path, 60 * 60, { download: name })
-    if (data?.signedUrl) Linking.openURL(data.signedUrl)
+    try {
+      await Linking.openURL(await attachmentUrl(path, name))
+    } catch (e) {
+      toast({ title: 'Unable to download', body: (e as Error).message, tone: 'error' })
+    }
   }
   return (
     <ViewerScreen item={item} menuLabel="More: save to Vault, share, download" menu={() => [

@@ -1,7 +1,7 @@
 """Run lifecycle: background tasks, per-thread locks, cancel, approval resume."""
 import asyncio
 import logging
-from collections import defaultdict
+from weakref import WeakValueDictionary
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,7 +13,7 @@ from . import automations, brief, computers, db, followups, graph, knowledge, le
 
 log = logging.getLogger(__name__)
 tasks: dict[str, asyncio.Task] = {}
-_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 docker_ok = False  # set at startup
 RUN_TIMEOUT_S = 15 * 60  # a run past this is hung, not slow (sandbox commands cap at 10 minutes)
 
@@ -96,11 +96,34 @@ async def sweep_orphans() -> None:
 async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None, apps: list[str] | None = None,
                 lead: str | None = None,
                 trigger: str = "message", teammate_id: str | None = None, event_type: str | None = None,
-                sender: str | None = None, message_id: str | None = None, only_apps: list[str] | None = None) -> str:
+                sender: str | None = None, message_id: str | None = None, only_apps: list[str] | None = None,
+                initial_run_id: str | None = None) -> str:
     """Insert a runs row and start the graph in the background. Returns run_id."""
-    run = await db.insert("runs", {"owner_id": owner_id, "thread_id": thread_id, "trigger": trigger,
-                                   "teammate_id": teammate_id, "status": "running"})
-    await db.activity(owner_id, "run_start", trigger, run_id=run["id"], thread_id=thread_id, teammate_id=teammate_id)
+    # For keyed sends the server-generated message UUID doubles as the initial
+    # run's primary key. Only its insert winner may spawn the graph. Explicit
+    # /retry requests still get a fresh run, even for the same message.
+    row = {"owner_id": owner_id, "thread_id": thread_id, "trigger": trigger,
+           "teammate_id": teammate_id, "status": "running"}
+    if initial_run_id:
+        row["id"] = initial_run_id
+    try:
+        run = await db.insert("runs", row)
+    except db.DBError:
+        if initial_run_id and await db.one("runs", {"id": f"eq.{initial_run_id}", "owner_id": f"eq.{owner_id}",
+                                                    "thread_id": f"eq.{thread_id}"}):
+            return initial_run_id
+        raise
+    await launch(run["id"], owner_id, thread_id, text, mentions=mentions, apps=apps, lead=lead, trigger=trigger,
+                 teammate_id=teammate_id, event_type=event_type, sender=sender, message_id=message_id, only_apps=only_apps)
+    return run["id"]
+
+
+async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None,
+                 apps: list[str] | None = None, lead: str | None = None, trigger: str = "message",
+                 teammate_id: str | None = None, event_type: str | None = None, sender: str | None = None,
+                 message_id: str | None = None, only_apps: list[str] | None = None) -> None:
+    """Launch a run row already committed by an atomic database operation."""
+    await db.activity(owner_id, "run_start", trigger, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id)
     # A named teammate (a DM, an event, a schedule) answers; in a group, the floor plan decides (floor.py): tags are
     # evidence there, not orders ("everyone roast @dev" is for the whole group).
     queue = [teammate_id] if teammate_id else []
@@ -113,8 +136,7 @@ async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str]
                                    **({"only_apps": list(only_apps)} if only_apps is not None else {})}
     state = {"messages": [HumanMessage(text, name=sender, **kw) if sender else HumanMessage(text, **kw)],
              "queue": queue, "active": None, "handoffs": 0, "plan": {}, "pending": [], "decisions": {}}
-    _spawn(run["id"], _execute(run["id"], owner_id, thread_id, trigger, state, event_type))
-    return run["id"]
+    _spawn(run_id, _execute(run_id, owner_id, thread_id, trigger, state, event_type))
 
 
 async def resume(run: dict[str, Any], decision: dict[str, Any]) -> None:
@@ -162,7 +184,7 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
     ctx: graph.RunCtx | None = None
     active, paused = None, False
     try:
-        async with _locks[thread_id], asyncio.timeout(RUN_TIMEOUT_S):
+        async with _locks.setdefault(thread_id, asyncio.Lock()), asyncio.timeout(RUN_TIMEOUT_S):
             ctx = await load_ctx(run_id, owner_id, thread_id, trigger, event_type)
             app = graph.build(ctx, memory.checkpointer)
             cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 100}
@@ -190,6 +212,7 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
                     await mem.log_run(owner_id, thread_id, ctx.user_name, state.values.get("messages") or [],
                                       source="journal" if tm and mind.is_memory(tm) else "chat")
                 except Exception:
+                    db.failed("memory")
                     log.exception("memory: logging the run failed")
                 if tm:
                     learn.schedule(owner_id, ctx.user_name, tm, ctx.project["id"] if ctx.project else None, run_id,

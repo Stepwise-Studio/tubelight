@@ -3,6 +3,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useEffect, useSyncExternalStore } from 'react'
 
+import { account, accountKey, onAccountChange } from './account-scope'
 import { BASE, api, authHeaders } from '@/lib/api'
 
 export interface VaultItem {
@@ -93,16 +94,37 @@ const emit = () => { snap = { items, usage, uploads, error }; subs.forEach((f) =
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f) } }
 
 // The last list is kept on the phone, so the Vault opens with it at once while the server answers (as Tasks does).
-const CACHE = 'tl.vault.list'
-AsyncStorage.getItem(CACHE).then((v) => {
-  if (v && items === null) { const r = JSON.parse(v); items = r.items; usage = r.usage; emit() }
-}, () => {})
+onAccountChange((scope) => {
+  items = usage = loading = error = null
+  uploads = []
+  emit()
+  if (!scope) return
+  void AsyncStorage.getItem(accountKey(scope.owner, 'vault.list')).then((v) => {
+    if (!v || items !== null || account() !== scope) return
+    const r = JSON.parse(v)
+    items = r.items
+    usage = r.usage
+    emit()
+  }).catch(() => {})
+})
 
 export function refreshVault() {
-  loading ??= api<{ items: VaultItem[]; usage: VaultUsage }>('/vault')
-    .then((r) => { items = r.items; usage = r.usage; error = null; emit(); AsyncStorage.setItem(CACHE, JSON.stringify(r)).catch(() => {}) },
-      (e) => { error = e instanceof Error ? e.message : String(e); emit() })
-    .finally(() => { loading = null })
+  const scope = account()
+  if (!scope) return Promise.resolve()
+  loading ??= api<{ items: VaultItem[]; usage: VaultUsage }>('/vault', {}, scope.owner)
+    .then((r) => {
+      if (scope !== account()) return
+      items = r.items
+      usage = r.usage
+      error = null
+      emit()
+      AsyncStorage.setItem(accountKey(scope.owner, 'vault.list'), JSON.stringify(r)).catch(() => {})
+    }, (e) => {
+      if (scope !== account()) return
+      error = e instanceof Error ? e.message : String(e)
+      emit()
+    })
+    .finally(() => { if (scope === account()) loading = null })
   return loading
 }
 
@@ -115,18 +137,22 @@ export function useVault() {
 const put = (row: VaultItem) => { items = [...(items ?? []).filter((r) => r.id !== row.id), row]; emit() }
 
 export async function newFolder(name: string, parent: string) {
+  const scope = account()
   const row = await api<VaultItem>('/vault/folders', { method: 'POST', json: { name, parent } })
-  put(row)
+  if (scope === account()) put(row)
   return row
 }
 
 export async function editItem(id: string, changes: Partial<Pick<VaultItem, 'name' | 'parent' | 'starred'>> & { look?: VaultItem['meta']['look']; hidden?: boolean }) {
+  const scope = account()
   const before = items
   items = (items ?? []).map((r) => (r.id === id ? { ...r, ...changes, meta: { ...r.meta, ...(changes.look ? { look: changes.look } : {}), ...(changes.hidden !== undefined ? { hidden: changes.hidden } : {}) } } : r))
   emit()
   try {
-    put(await api<VaultItem>(`/vault/${id}`, { method: 'PATCH', json: changes }))
+    const row = await api<VaultItem>(`/vault/${id}`, { method: 'PATCH', json: changes })
+    if (scope === account()) put(row)
   } catch (e) {
+    if (scope !== account()) throw e
     items = before
     emit()
     throw e
@@ -141,6 +167,7 @@ export async function deleteItem(id: string) {
     grew = false
     for (const r of all) if (doomed.has(r.parent) && !doomed.has(r.id)) { doomed.add(r.id); grew = true }
   }
+  const scope = account()
   const before = items
   items = all.filter((r) => !doomed.has(r.id))
   emit()
@@ -148,6 +175,7 @@ export async function deleteItem(id: string) {
     await api(`/vault/${id}`, { method: 'DELETE' })
     refreshVault() // usage
   } catch (e) {
+    if (scope !== account()) throw e
     items = before
     emit()
     throw e
@@ -155,7 +183,9 @@ export async function deleteItem(id: string) {
 }
 
 export async function saveAttachment(a: { path: string; name: string }, parent = '') {
+  const scope = account()
   const row = await api<VaultItem>('/vault/save', { method: 'POST', json: { ...a, parent } })
+  if (scope !== account()) return row
   put(row)
   refreshVault()
   return row
@@ -165,6 +195,7 @@ const MAX = 100 * 1000 * 1000
 
 /** Uploads files one after another (the home server's uplink is the bottleneck), each showing its progress. */
 export async function uploadFiles(files: { uri: string; name: string; mime?: string; size?: number }[], parent: string) {
+  const scope = account()
   const queued: Upload[] = files.map((f, i) => ({
     id: `up-${Date.now()}-${i}`, name: f.name, parent, mime: f.mime ?? '', size: f.size ?? 0, progress: 0, local: f.uri,
     ...(f.size && f.size > MAX ? { error: 'Over 100 MB' } : {}),
@@ -174,9 +205,11 @@ export async function uploadFiles(files: { uri: string; name: string; mime?: str
   const headers = await authHeaders()
   let failed = 0
   for (const u of queued) {
+    if (scope !== account()) return { done: 0, failed: queued.length }
     if (u.error) { failed++; continue }
     try {
       const row = await send(u, headers, (p) => { uploads = uploads.map((x) => (x.id === u.id ? { ...x, progress: p } : x)); emit() })
+      if (scope !== account()) return { done: 0, failed: queued.length }
       uploads = uploads.filter((x) => x.id !== u.id)
       put(row)
     } catch (e) {
@@ -287,8 +320,9 @@ export function syncDirs(computer: string, path = '') {
 }
 
 export async function startSync(computer: string, path: string, parent = '') {
+  const scope = account()
   const row = await api<VaultItem>('/vault/sync', { method: 'POST', json: { computer, path, parent } })
-  put(row)
+  if (scope === account()) put(row)
   return row
 }
 

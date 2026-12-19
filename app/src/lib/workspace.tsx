@@ -2,6 +2,10 @@ import { createContext, use, useCallback, useEffect, useRef, useState, type Reac
 
 import AsyncStorage from '@react-native-async-storage/async-storage'
 
+import { accountKey } from './account-scope'
+import { api, ApiError } from './api'
+import { tubelightV1 } from './tubelight-v1'
+import { markThreadRead } from './history'
 import { onReturn } from './app-state'
 import * as outbox from './outbox'
 import { liveChannel } from './realtime'
@@ -29,7 +33,7 @@ export interface Workspace {
   /** Latest message per thread id. */
   previews: Record<string, Preview>
   refresh: () => Promise<void>
-  markRead: (threadId: string) => void
+  markRead: (threadId: string, through?: string) => void
   teammate: (id: string | null | undefined) => Teammate | undefined
   project: (id: string | null | undefined) => Project | undefined
   thread: (id: string | null | undefined) => Thread | undefined
@@ -87,14 +91,29 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
 
   const refresh = useCallback(async () => {
     if (!userId) return
-    const [t, p, m, th, a, r] = await Promise.all([
-      supabase.from('teammates').select('*').order('created_at'),
-      supabase.from('projects').select('*').order('created_at'),
-      supabase.from('project_members').select('*').order('added_at'),
-      supabase.from('threads').select('*'),
-      supabase.from('approvals').select('*').eq('status', 'pending').eq('kind', 'approval').order('created_at', { ascending: false }),
-      supabase.from('runs').select('*').in('status', LIVE),
-    ])
+    let snapshot: {teammates: Teammate[]; projects: Project[]; members: ProjectMember[]; threads: Thread[]
+      approvals: Approval[]; runs: Run[]; previews: Record<string, Preview>} | undefined
+    try {
+      snapshot = await tubelightV1(api).workspace_snapshot<NonNullable<typeof snapshot>>()
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404 && e.message === 'Not Found')) {
+        if (loaded.current) setOffline(true)
+        else setError('Unable to load your workspace. Check your connection and pull to refresh.')
+        setLoading(false)
+        return
+      }
+    }
+    const [t, p, m, th, a, r] = snapshot
+      ? [snapshot.teammates, snapshot.projects, snapshot.members, snapshot.threads, snapshot.approvals, snapshot.runs]
+          .map(data => ({ data, error: null }))
+      : await Promise.all([
+          supabase.from('teammates').select('*').order('created_at'),
+          supabase.from('projects').select('*').order('created_at'),
+          supabase.from('project_members').select('*').order('added_at'),
+          supabase.from('threads').select('*'),
+          supabase.from('approvals').select('*').eq('status', 'pending').eq('kind', 'approval').order('created_at', { ascending: false }),
+          supabase.from('runs').select('*').in('status', LIVE),
+        ])
     const failed = [t, p, m, th, a, r].find((x) => x.error)
     if (failed) {
       // Offline with the saved copy (or an earlier load) on screen: keep it, like WhatsApp; say so quietly.
@@ -116,12 +135,9 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     // Show the lists now; last-message previews fill in right after instead of holding the whole inbox.
     loaded.current = true
     setLoading(false)
-    // Latest message per thread. ponytail: one query per thread; fine for tens of threads,
-    // swap for an RPC / view with DISTINCT ON if a workspace grows to hundreds.
-    // Only threads with something newer than the preview we already hold are asked again (a refresh on every return
-    // to the app used to cost one request per thread).
+    // Only legacy servers require individual preview reads. Reuse any newer realtime previews.
     const have = previewsRef.current
-    const stale = (th.data as Thread[]).filter((x) => x.last_message_at && !(have[x.id] && Date.parse(have[x.id].created_at) >= Date.parse(x.last_message_at!)))
+    const stale = snapshot ? [] : (th.data as Thread[]).filter((x) => x.last_message_at && !(have[x.id] && Date.parse(have[x.id].created_at) >= Date.parse(x.last_message_at!)))
     const rows = await Promise.all(
       stale.map((x) =>
         supabase.from('messages').select('id,thread_id,sender_type,teammate_id,text,kind,created_at')
@@ -129,15 +145,18 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     )
     const next: Record<string, Preview> = {}
     for (const x of th.data as Thread[]) if (have[x.id] && x.last_message_at) next[x.id] = have[x.id]
+    for (const [id, preview] of Object.entries(snapshot?.previews ?? {})) {
+      if (!next[id] || Date.parse(preview.created_at) >= Date.parse(next[id].created_at)) next[id] = preview
+    }
     for (const row of rows) if (row.data) next[row.data.thread_id] = row.data as Preview
     setPreviews(next)
-    AsyncStorage.setItem(`tl.ws.${userId}`, JSON.stringify({ t: t.data, p: p.data, m: m.data, th: th.data, a: a.data, previews: next })).catch(() => {})
+    AsyncStorage.setItem(accountKey(userId, 'workspace'), JSON.stringify({ t: t.data, p: p.data, m: m.data, th: th.data, a: a.data, previews: next })).catch(() => {})
   }, [userId])
 
   // The last workspace is kept on the phone: the inbox shows at once on a cold start, and with no connection at all.
   useEffect(() => {
     if (!userId) return
-    AsyncStorage.getItem(`tl.ws.${userId}`).then((v) => {
+    AsyncStorage.getItem(accountKey(userId, 'workspace')).then((v) => {
       if (!v || loaded.current) return
       const c = JSON.parse(v)
       setTeammates(c.t); known.current = new Set((c.t as Teammate[]).map((x) => x.id))
@@ -203,11 +222,14 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     }
   }, [userId, refresh])
 
-  const markRead = useCallback((threadId: string) => {
-    const now = new Date().toISOString()
-    setThreads((l) => l.map((x) => (x.id === threadId ? { ...x, last_read_at: now } : x)))
-    supabase.from('threads').update({ last_read_at: now }).eq('id', threadId).then(() => {})
-  }, [])
+  const markRead = useCallback((threadId: string, through?: string) => {
+    const row = threads.find((x) => x.id === threadId)
+    const at = through ?? row?.last_message_at
+    if (!at || (row && Date.parse(row.last_read_at) >= Date.parse(at))) return
+    setThreads((list) => list.map((x) => x.id === threadId && Date.parse(x.last_read_at) < Date.parse(at)
+      ? { ...x, last_read_at: at } : x))
+    void markThreadRead(threadId, at).catch(() => refresh())
+  }, [threads, refresh])
 
   const teammate = (id: string | null | undefined) => (id ? teammates.find((t) => t.id === id) : undefined)
   const project = (id: string | null | undefined) => (id ? projects.find((p) => p.id === id) : undefined)

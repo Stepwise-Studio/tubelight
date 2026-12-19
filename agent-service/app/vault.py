@@ -74,7 +74,7 @@ def clean_name(name: str) -> str:
 
 # ------------------------------------------------------------------ links
 def _secret() -> bytes:
-    return hashlib.sha256(b"vault-link:" + (config.SUPABASE_SERVICE_ROLE_KEY or "dev").encode()).digest()
+    return hashlib.sha256(b"vault-link:" + (config.env("TL_LINK_SECRET") or config.SUPABASE_SERVICE_ROLE_KEY or "dev").encode()).digest()
 
 
 def _sig(owner_id: str, key: str, kind: str, exp: int) -> str:

@@ -1,0 +1,195 @@
+"""Local project workspace primitives with read-only-by-default access."""
+from __future__ import annotations
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event, Thread
+from typing import BinaryIO, Sequence
+from datetime import datetime, timezone
+import json
+import os, signal, subprocess, tempfile, time
+
+class WorkspaceError(RuntimeError): pass
+
+@dataclass(frozen=True)
+class Project:
+    root: Path
+    writable: bool = False
+    @classmethod
+    def open(cls, root):
+        path = Path(root).expanduser().resolve(strict=True)
+        if not path.is_dir(): raise WorkspaceError("project root must be a directory")
+        return cls(path)
+    def read_text(self, relative: str, *, max_bytes: int = 1_000_000) -> str:
+        path = _inside(self.root, relative)
+        if path.is_symlink() or not path.is_file(): raise WorkspaceError("file is missing or is a symlink")
+        if path.stat().st_size > max_bytes: raise WorkspaceError("file exceeds read limit")
+        return path.read_text(encoding="utf-8", errors="replace")
+    def grant_execution(self, worktree_parent=None) -> "ExecutionGrant":
+        if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False) != "true":
+            raise WorkspaceError("execution requires a Git project")
+        if _git(self.root, "status", "--porcelain", check=False):
+            raise WorkspaceError("source checkout has uncommitted changes; preserve them before granting execution")
+        base = Path(worktree_parent).resolve() if worktree_parent else Path(tempfile.mkdtemp(prefix="workspace-tasks-"))
+        base.mkdir(parents=True, exist_ok=True)
+        return ExecutionGrant(self, base)
+
+@dataclass
+class CommandResult:
+    command: tuple[str, ...]
+    returncode: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool = False
+    cancelled: bool = False
+    truncated: bool = False
+    receipt: dict | None = None
+
+class Command:
+    def __init__(self, argv: Sequence[str], cwd: Path, timeout: float, output_limit: int, grant=None):
+        if not argv or any(not isinstance(x, str) or not x for x in argv): raise WorkspaceError("command must be a non-empty argument list")
+        if timeout <= 0 or timeout > 3600 or output_limit < 1 or output_limit > 10_000_000: raise WorkspaceError("command limits out of range")
+        self.argv, self.cwd, self.timeout, self.output_limit = tuple(argv), cwd, timeout, output_limit
+        self.grant=grant
+        self._cancel, self._proc = Event(), None
+    def cancel(self):
+        self._cancel.set()
+        if self._proc and self._proc.poll() is None: _terminate(self._proc)
+    def run(self) -> CommandResult:
+        if self._cancel.is_set(): return CommandResult(self.argv, None, "", "", cancelled=True)
+        try: proc = subprocess.Popen(self.argv, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as exc: raise WorkspaceError(f"could not start command: {exc}") from exc
+        self._proc=proc; out=bytearray(); err=bytearray(); overflow=Event()
+        def drain(stream: BinaryIO, dest: bytearray):
+            while True:
+                chunk=stream.read(8192)
+                if not chunk: break
+                remaining=self.output_limit-len(out)-len(err)
+                if remaining>0: dest.extend(chunk[:remaining])
+                if len(chunk)>remaining: overflow.set()
+        threads=[Thread(target=drain,args=(proc.stdout,out),daemon=True),Thread(target=drain,args=(proc.stderr,err),daemon=True)]
+        for t in threads: t.start()
+        deadline=time.monotonic()+self.timeout; timed_out=False
+        while proc.poll() is None:
+            if self._cancel.is_set(): _terminate(proc); break
+            if time.monotonic()>=deadline: timed_out=True; _terminate(proc); break
+            time.sleep(.025)
+        proc.wait()
+        for t in threads: t.join(timeout=2)
+        proc.stdout.close(); proc.stderr.close()
+        self._proc=None
+        receipt=self.grant._receipt("command",self.cwd,self.argv,proc.returncode,timed_out,self._cancel.is_set()) if self.grant else None
+        return CommandResult(self.argv,proc.returncode,out.decode(errors="replace"),err.decode(errors="replace"),timed_out,self._cancel.is_set(),overflow.is_set(),receipt)
+
+class ExecutionGrant:
+    def __init__(self, project: Project, parent: Path): self.project,self.parent,self._worktrees,self._previews,self.receipts=project,parent,set(),set(),[]
+    def create_worktree(self, branch: str) -> Path:
+        if not branch or branch.startswith("-") or any(c in branch for c in ("\x00","\n","\r")): raise WorkspaceError("invalid branch name")
+        path=Path(tempfile.mkdtemp(prefix="task-",dir=self.parent))/"checkout"; path.parent.rmdir()
+        _git(self.project.root,"worktree","add","-b",branch,str(path),"HEAD")
+        self._worktrees.add(path); return path
+    def start_preview(self, worktree, argv: Sequence[str], *, output_limit=200_000) -> "Preview":
+        cwd=Path(worktree).resolve(strict=True)
+        if cwd not in self._worktrees: raise WorkspaceError("previews are restricted to granted worktrees")
+        preview=Preview(self,cwd,argv,output_limit); preview.start(); self._previews.add(preview); return preview
+    def run(self, worktree, argv: Sequence[str], *, timeout=120, output_limit=1_000_000) -> Command:
+        cwd=Path(worktree).resolve(strict=True)
+        if cwd not in self._worktrees: raise WorkspaceError("commands are restricted to worktrees created by this grant")
+        return Command(argv,cwd,timeout,output_limit,self)
+    def diff(self, worktree, *, max_bytes=2_000_000) -> str:
+        cwd=Path(worktree).resolve(strict=True)
+        if cwd not in self._worktrees: raise WorkspaceError("unknown worktree")
+        p=subprocess.run(["git","diff","--no-ext-diff","--binary","HEAD"],cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+        if p.returncode: raise WorkspaceError(p.stderr.decode(errors="replace"))
+        chunks=[p.stdout]
+        tracked=subprocess.run(["git","ls-files","--others","--exclude-standard","-z"],cwd=cwd,stdout=subprocess.PIPE,check=True).stdout
+        for raw in tracked.split(b"\0"):
+            if not raw: continue
+            rel=os.fsdecode(raw); f=(cwd/rel)
+            if f.is_symlink() or not f.is_file(): continue
+            if f.stat().st_size>max_bytes: raise WorkspaceError("untracked file exceeds diff limit")
+            d=subprocess.run(["git","diff","--no-index","--no-ext-diff","--binary","--","/dev/null",rel],cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+            if d.returncode not in (0,1): raise WorkspaceError(d.stderr.decode(errors="replace"))
+            chunks.append(d.stdout)
+            if sum(map(len,chunks))>max_bytes: raise WorkspaceError("diff exceeds export limit")
+        if sum(map(len,chunks))>max_bytes: raise WorkspaceError("diff exceeds export limit")
+        return b"".join(chunks).decode("utf-8",errors="replace")
+    def export_diff(self, worktree, destination) -> Path:
+        dest=Path(destination).expanduser().resolve(); dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_text(self.diff(worktree),encoding="utf-8"); return dest
+    def cleanup(self, worktree, *, discard_changes=False):
+        path=Path(worktree).resolve()
+        if path not in self._worktrees: raise WorkspaceError("unknown worktree")
+        if not discard_changes and _git(path, "status", "--porcelain", "--ignored"):
+            raise WorkspaceError("Worktree contains changes. Review them before explicit removal.")
+        args = ["worktree", "remove"]
+        if discard_changes:
+            args.append("--force")
+        _git(self.project.root, *args, str(path))
+        # Preserve the branch, including commits made in the worktree.
+        self._worktrees.remove(path)
+
+    def close(self):
+        for preview in tuple(self._previews):
+            preview.stop()
+        # A normal shutdown must never discard work or delete branches.
+    def __enter__(self): return self
+    def __exit__(self,*exc): self.close()
+    def _receipt(self,kind,cwd,argv,returncode,timed_out,cancelled):
+        item={"at":datetime.now(timezone.utc).isoformat(),"kind":kind,"cwd":str(cwd),"argv":list(argv),
+              "returncode":returncode,"timed_out":timed_out,"cancelled":cancelled}
+        self.receipts.append(item); return dict(item)
+    def export_receipts(self,destination):
+        dest=Path(destination).expanduser().resolve(); dest.parent.mkdir(parents=True,exist_ok=True)
+        dest.write_text(json.dumps(self.receipts,indent=2)+"\n",encoding="utf-8"); return dest
+
+class Preview:
+    """Long-running local preview process; caller supplies the local server command."""
+    def __init__(self,grant,cwd,argv,limit):
+        if not argv or any(not isinstance(x,str) or not x for x in argv): raise WorkspaceError("preview command must be an argument list")
+        if limit<1 or limit>2_000_000: raise WorkspaceError("preview output limit out of range")
+        self.grant,self.cwd,self.argv,self.limit=grant,cwd,tuple(argv),limit
+        self.proc=None; self.output=bytearray(); self.truncated=False
+    def start(self):
+        try: self.proc=subprocess.Popen(self.argv,cwd=self.cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        except OSError as exc: raise WorkspaceError(f"could not start preview: {exc}") from exc
+        def drain():
+            while True:
+                data=os.read(self.proc.stdout.fileno(),4096)
+                if not data: break
+                remaining=self.limit-len(self.output)
+                if remaining>0: self.output.extend(data[:remaining])
+                if len(data)>remaining: self.truncated=True
+        self.reader=Thread(target=drain,daemon=True); self.reader.start()
+        self.grant._receipt("preview-start",self.cwd,self.argv,None,False,False)
+    def stop(self):
+        if self.proc and self.proc.poll() is None: _terminate(self.proc)
+        if self.proc: self.proc.wait(); self.proc.stdout.close()
+        self.reader.join(timeout=2)
+        self.grant._receipt("preview-stop",self.cwd,self.argv,self.proc.returncode if self.proc else None,False,False)
+        self.grant._previews.discard(self)
+    def logs(self): return self.output.decode(errors="replace"),self.truncated
+    @property
+    def running(self): return bool(self.proc and self.proc.poll() is None)
+    def __enter__(self): return self
+    def __exit__(self,*exc): self.stop()
+
+def _inside(root: Path, relative: str) -> Path:
+    rel=Path(relative)
+    if rel.is_absolute() or ".." in rel.parts: raise WorkspaceError("path must stay inside project")
+    result=(root/rel).resolve(strict=False)
+    if not result.is_relative_to(root): raise WorkspaceError("path escapes project root")
+    return result
+
+def _git(cwd: Path,*args: str,check=True) -> str:
+    p=subprocess.run(["git",*args],cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=15)
+    if check and p.returncode: raise WorkspaceError(p.stderr.strip() or "git command failed")
+    return p.stdout.strip()
+
+def _terminate(proc):
+    if proc.poll() is not None: return
+    try: os.killpg(proc.pid,signal.SIGTERM)
+    except ProcessLookupError: return
+    try: proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(proc.pid,signal.SIGKILL)
+        except ProcessLookupError: pass

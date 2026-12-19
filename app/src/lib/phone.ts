@@ -101,25 +101,56 @@ async function workInApp(a: PhoneAction, threadId?: string) {
 }
 
 const DONE = 'tubelight.phone.done'
-const running = new Set<string>() // one JS runtime, two roots (app + assistant panel): do each once
 const FRESH_MS = 3 * 60_000
+// The app and assistant panel can both see a delivery. Serialize their storage
+// updates so one cannot overwrite the other's receipt or run an action twice.
+let deliveries = Promise.resolve()
 
-/** A teammate's reply that carries phone actions does them as it lands (only fresh ones: never on a reload). */
+async function deliver(messages: ChatMessage[]) {
+  const head = messages[0]
+  const seenKey = `${DONE}.seen.${head.owner_id}.${head.thread_id}`
+  const [[, rawDone], [, rawSeen]] = await AsyncStorage.multiGet([DONE, seenKey])
+  const legacy = new Set<string>(JSON.parse(rawDone ?? '[]'))
+  const { seen = 0, receipts = [] }: { seen?: number; receipts?: [string, number][] } = JSON.parse(rawSeen ?? '{}')
+  // Keep every unexpired ID even during bursts. Once a receipt expires the
+  // timestamp watermark alone prevents replay on reload or pagination.
+  const done = new Map(receipts.filter(([, at]) => Date.now() - at < FRESH_MS))
+  let newest = seen
+  const pending: ChatMessage[] = []
+  for (const m of messages) {
+    const at = Date.parse(m.created_at)
+    if (!Number.isFinite(at)) continue
+    newest = Math.max(newest, at)
+    if (m.sender_type !== 'teammate' || !Array.isArray(m.meta?.phone_actions) || !m.meta.phone_actions.length || legacy.has(m.id) || done.has(m.id)) continue
+    // Existing history on first install and pages loaded by scrolling are
+    // neither new commands nor missed deliveries.
+    if (Date.now() - at >= FRESH_MS && (!rawSeen || at <= seen)) continue
+    if (Date.now() - at < FRESH_MS) done.set(m.id, at)
+    pending.push(m)
+  }
+  if (!pending.length && newest === seen) return
+  // Save before invoking native actions. If persistence fails, fail closed.
+  await AsyncStorage.setItem(seenKey, JSON.stringify({ seen: newest, receipts: [...done] }))
+  let expired = 0
+  for (const m of pending) {
+    const actions = m.meta.phone_actions as PhoneAction[]
+    if (Date.now() - Date.parse(m.created_at) >= FRESH_MS) expired += actions.length
+    else for (const a of actions) runPhoneAction(a, m.thread_id)
+  }
+  if (expired) toast({
+    title: expired === 1 ? 'A phone action expired' : `${expired} phone actions expired`,
+    body: 'Actions older than 3 minutes were skipped. Ask again if you still need them.',
+    tone: 'warning',
+  })
+}
+
 export function usePhoneActions(messages: ChatMessage[]) {
   useEffect(() => {
-    const fresh = messages.filter((m) => m.sender_type === 'teammate' && Array.isArray(m.meta?.phone_actions)
-      && Date.now() - Date.parse(m.created_at) < FRESH_MS && !running.has(m.id))
-    if (!fresh.length) return
-    fresh.forEach((m) => running.add(m.id))
-    ;(async () => {
-      const done = new Set<string>(JSON.parse((await AsyncStorage.getItem(DONE).catch(() => null)) ?? '[]'))
-      for (const m of fresh) {
-        if (done.has(m.id)) continue
-        done.add(m.id)
-        for (const a of m.meta.phone_actions as PhoneAction[]) runPhoneAction(a, m.thread_id)
-      }
-      AsyncStorage.setItem(DONE, JSON.stringify([...done].slice(-100))).catch(() => {})
-    })()
+    const saved = messages.filter((m) => !m.local)
+    if (!saved.length) return
+    deliveries = deliveries.then(() => deliver(saved)).catch(() => {
+      toast({ title: 'Couldn’t verify phone actions', body: 'Check your phone storage and try again.', tone: 'warning' })
+    })
   }, [messages])
 }
 

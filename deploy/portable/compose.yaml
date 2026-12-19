@@ -1,0 +1,86 @@
+x-db: &db pgvector/pgvector:pg17@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d
+services:
+  db:
+    image: *db
+    environment:
+      POSTGRES_PASSWORD: ${TL_ADMIN_PASSWORD:?run setup.py}
+    volumes: [database:/var/lib/postgresql/data]
+    networks: [private]
+    healthcheck:
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+  migrate:
+    image: *db
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [private]
+    environment:
+      PGPASSWORD: ${TL_ADMIN_PASSWORD}
+      TL_OWNER: ${TL_OWNER:?run setup.py}
+      TL_RECORDS_PASSWORD: ${TL_RECORDS_PASSWORD:?run setup.py}
+      TL_MEMORY_PASSWORD: ${TL_MEMORY_PASSWORD:?run setup.py}
+    volumes:
+      - socket:/run/tubelight
+      - data:/data
+      - ./bootstrap.sql:/sql/bootstrap.sql:ro
+      - ../../supabase/migrations/0007_device_pairings.sql:/sql/002.sql:ro
+      - ../../supabase/migrations/0008_atomic_message_runs.sql:/sql/003.sql:ro
+      - ./001.sql:/sql/001.sql:ro
+    command: ["sh", "-ec", "chown 1000:1000 /run/tubelight /data && exec psql -X -h db -U postgres -f /sql/bootstrap.sql"]
+  records:
+    image: postgrest/postgrest:v12.2.12@sha256:5f4ce744539bbba786b4e24dbbd95bdb2a956dcf568c5374995a0ff4a68f5bd2
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [private]
+    volumes: [socket:/run/tubelight]
+    environment:
+      PGRST_DB_URI: postgres://tl_gateway:${TL_RECORDS_PASSWORD}@db/postgres
+      PGRST_DB_ANON_ROLE: tl_records
+      PGRST_SERVER_UNIX_SOCKET: /run/tubelight/records.sock
+      PGRST_SERVER_UNIX_SOCKET_MODE: "660"
+    restart: unless-stopped
+  api:
+    user: "1000:1000"
+    build:
+      context: ../../agent-service
+      dockerfile: ../deploy/portable/Dockerfile
+    depends_on:
+      records: {condition: service_started}
+    networks: [private, default]
+    ports: ["127.0.0.1:${TL_PORT:-8787}:8787"]
+    volumes: [socket:/run/tubelight, data:/data]
+    environment:
+      TL_AUTH: introspection
+      TL_INSTANCE_ID: ${TL_INSTANCE_ID:?run setup.py}
+      TL_OAUTH_ISSUER: ${TL_OAUTH_ISSUER:?configure OAuth}
+      TL_OAUTH_INTROSPECTION_URL: ${TL_OAUTH_INTROSPECTION_URL:?configure OAuth}
+      TL_OAUTH_AUDIENCE: ${TL_OAUTH_AUDIENCE:-tubelight}
+      TL_OAUTH_CLIENT_ID: ${TL_OAUTH_CLIENT_ID:?configure OAuth}
+      TL_OAUTH_CLIENT_SECRET: ${TL_OAUTH_CLIENT_SECRET:?configure OAuth}
+      TL_OAUTH_OWNERS: ${TL_OAUTH_OWNERS:?run setup.py}
+      TL_RECORD_SOCKET: /run/tubelight/records.sock
+      TL_LINK_SECRET: ${TL_LINK_SECRET:?run setup.py}
+      ATTACHMENT_LINK_KEY: ${ATTACHMENT_LINK_KEY:?run setup.py}
+      ATTACHMENTS_DIR: /data/attachments
+      ATTACHMENT_PUBLIC_ORIGIN: ${ATTACHMENT_PUBLIC_ORIGIN:-}
+      WORKSPACES_DIR: /data/workspaces
+      HOME: /data
+      SUPABASE_DB_URL: postgresql://tl_memory:${TL_MEMORY_PASSWORD}@db/postgres
+      PUBLIC_URL: ${TL_PUBLIC_URL:-http://127.0.0.1:8787}
+      TL_TIMEZONE: ${TL_TIMEZONE:-UTC}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:8787/health'))['db']"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+networks:
+  private: {internal: true}
+volumes:
+  database:
+  socket:
+  data:

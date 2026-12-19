@@ -1,11 +1,11 @@
 import { Image } from 'expo-image'
 import { useEffect, useRef, useState } from 'react'
-import { ActivityIndicator, Keyboard, Text as RNText, ScrollView, TextInput, View } from 'react-native'
+import { ActivityIndicator, Keyboard, Pressable, Text as RNText, ScrollView, TextInput, View } from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
-import Animated, { FadeIn, FadeOut, LinearTransition, interpolate, useAnimatedStyle } from 'react-native-reanimated'
+import Animated, { FadeIn, FadeOut, interpolate, useAnimatedStyle } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
-  Add01Icon, Alert02Icon, ArrowTurnBackwardIcon, ArrowUp02Icon, Camera01Icon, Cancel01Icon, CommandLineIcon, File01Icon, Image01Icon, Mic01Icon, StopIcon, UserGroupIcon,
+  Add01Icon, ArrowTurnBackwardIcon, ArrowUp02Icon, Camera01Icon, Cancel01Icon, CommandLineIcon, File01Icon, Image01Icon, Mic01Icon, StopIcon, UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 
 import { pickDocuments, pickPhotos, takePhoto, upload, type Draft } from '@/lib/attachments'
@@ -113,13 +113,22 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
     if (picked.length > room) toast({ title: `Up to ${MAX_FILES} files per message` })
     const next = picked.slice(0, Math.max(room, 0))
     setFiles((f) => [...f, ...next])
-    for (const d of next) {
-      upload(d)
-        .then((att) => setFiles((f) => f.map((x) => (x.id === d.id ? { ...x, att } : x))))
-        .catch((e) => {
-          setFiles((f) => f.map((x) => (x.id === d.id ? { ...x, failed: true } : x)))
-          toast({ title: `Unable to upload ${d.name}`, body: (e as Error).message, tone: 'error' })
-        })
+    next.forEach(uploadFile)
+  }
+
+  const inFlight = useRef(new Set<string>())
+  const uploadFile = async (d: Draft) => {
+    if (inFlight.current.has(d.id)) return
+    inFlight.current.add(d.id)
+    try {
+      if (d.failed) setFiles(items => items.map(x => x.id === d.id ? { ...x, failed: false } : x))
+      const att = await upload(d)
+      setFiles(items => items.map(x => x.id === d.id ? { ...x, att, failed: false } : x))
+    } catch (e) {
+      setFiles(items => items.map(x => x.id === d.id ? { ...x, failed: true } : x))
+      toast({ title: `Unable to upload ${d.name}`, body: (e as Error).message, tone: 'error' })
+    } finally {
+      inFlight.current.delete(d.id)
     }
   }
 
@@ -131,9 +140,9 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
     ],
   })
 
-  const uploading = files.some((f) => !f.att && !f.failed)
+  const failed = files.some(f => f.failed)
   const ready = files.filter((f) => f.att).map((f) => f.att!)
-  const canSend = (!!text.trim() || ready.length > 0) && !uploading
+  const canSend = (!!text.trim() || ready.length > 0) && ready.length === files.length && !failed
   const showStop = live && !text.trim() && !files.length
   const showMic = !showStop && !text.trim() && !files.length && !!onVoice
 
@@ -162,7 +171,7 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
       {files.length > 0 && (
         <Animated.View entering={FadeIn.duration(motion.duration.fast)} exiting={FadeOut.duration(motion.duration.quick)}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 10, paddingTop: 10 }} keyboardShouldPersistTaps="handled">
-            {files.map((f) => <TrayItem key={f.id} f={f} onRemove={() => setFiles((all) => all.filter((x) => x.id !== f.id))} />)}
+            {files.map((f) => <TrayItem key={f.id} f={f} onRetry={() => uploadFile(f)} onRemove={() => setFiles((all) => all.filter((x) => x.id !== f.id))} />)}
           </ScrollView>
         </Animated.View>
       )}
@@ -185,7 +194,7 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           placeholder={placeholder}
-          placeholderTextColor={c.ink4}
+          placeholderTextColor={c.ink2}
           selectionColor={c.tube}
           cursorColor={c.tube}
           keyboardAppearance={scheme}
@@ -217,7 +226,7 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
           // Tap: voice mode. Hold: dictate into the message box.
           onLongPress={showMic ? () => { haptic.medium(); setDictating(true) } : undefined}
           delayLongPress={350}
-          accessibilityHint={showMic ? 'Hold to dictate instead' : undefined}
+          accessibilityHint={failed ? 'Retry or remove failed uploads first' : showMic ? 'Hold to dictate instead' : undefined}
           onPress={async () => {
             if (showMic) { haptic.tap(); return onVoice?.() }
             if (!showStop) return send()
@@ -303,7 +312,8 @@ export function Composer({ placeholder, members, live, onSend, onStop, replyTo, 
           </Squircle>
         </Animated.View>
       )}
-      <Animated.View layout={LinearTransition.duration(motion.duration.fast).easing(motion.ease.smoothOut)}>{field}</Animated.View>
+      {/* Keep native hit bounds in sync with the attachment tray and multiline input. */}
+      {field}
     </Animated.View>
   )
 }
@@ -328,23 +338,29 @@ function ReplyStrip({ m, onCancel }: { m: ChatMessage; onCancel?: () => void }) 
   )
 }
 
-function TrayItem({ f, onRemove }: { f: Item; onRemove: () => void }) {
+function TrayItem({ f, onRetry, onRemove }: { f: Item; onRetry: () => void; onRemove: () => void }) {
   const { c } = useTheme()
   const image = f.mime.startsWith('image/')
   return (
     <View style={{ paddingTop: 6, paddingRight: 6 }}>
-      <Squircle style={{ width: image ? 60 : 150, height: 60, borderRadius: 14, backgroundColor: c.panel, borderWidth: 1, borderColor: c.line, overflow: 'hidden', flexDirection: 'row', alignItems: 'center' }}>
+      <Squircle style={{ width: image && !f.failed ? 60 : 166, height: 60, borderRadius: 14, backgroundColor: c.panel, borderWidth: 1, borderColor: c.line, overflow: 'hidden', flexDirection: 'row', alignItems: 'center' }}>
         {image ? (
           <Image source={f.uri} style={{ width: 60, height: 60 }} contentFit="cover" accessibilityLabel={f.name} />
         ) : (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, flex: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 10, paddingRight: 26, flex: 1 }}>
             <Icon icon={File01Icon} size={18} color="ink2" />
-            <Text variant="footnote" numberOfLines={2} style={{ flex: 1 }}>{f.name}</Text>
+            <Text variant="footnote" numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1 }}>{f.name}</Text>
           </View>
         )}
-        {(!f.att || f.failed) && (
+        {f.failed ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={`Retry upload of ${f.name}`} onPress={onRetry}
+            style={{ position: 'absolute', inset: 0, backgroundColor: c.panel, justifyContent: 'center', paddingLeft: 12, paddingRight: 30 }}>
+            <Text variant="footnote" numberOfLines={1} ellipsizeMode="middle">{f.name}</Text>
+            <Text variant="label" color="tube">Retry upload</Text>
+          </Pressable>
+        ) : !f.att && (
           <View style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.35)' }}>
-            {f.failed ? <Icon icon={Alert02Icon} size={18} color="#fff" /> : <ActivityIndicator size="small" color="#fff" />}
+            <ActivityIndicator accessibilityLabel={`Uploading ${f.name}`} size="small" color="#fff" />
           </View>
         )}
       </Squircle>

@@ -90,7 +90,11 @@ My instance runs on a home server (Ubuntu 24.04, Docker) behind a Cloudflare Tun
 
 See [`agent-service/deploy/`](agent-service/deploy/). On hosted containers there is no Docker daemon, so the code sandbox switches itself off and the service otherwise runs unchanged.
 
-## Run it locally
+## Standalone chat preview
+
+Run `uv run agent-service/desktop.py` to try [local chat](docs/LOCAL.md) with SQLite and optional loopback inference. This separate preview does not require Supabase.
+
+## Run the hosted stack locally
 
 Service (details in [`agent-service/README.md`](agent-service/README.md)):
 

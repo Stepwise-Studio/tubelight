@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'">
+<title>Tubelight · Local</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<aside><header><span class="orb" aria-hidden="true"></span><strong>Tubelight</strong><small>Local</small></header>
+<button id="new">＋ New chat</button><button id="tasks">To-dos</button><button id="files">Vault</button><h2>Chats</h2><nav id="chats"></nav>
+<h2>Teammates</h2><nav id="crew"></nav><button id="add">＋ Add teammate</button>
+<footer><button id="model">Choose local model</button></footer></aside>
+<main><header><button id="back">‹ Chats</button><strong id="title">Inbox</strong></header>
+<section id="feed" role="log"></section>
+<form id="compose" hidden><textarea aria-label="Message" rows="1" maxlength="32000" placeholder="Write a message" required></textarea><button class="primary">Send</button></form>
+<p id="notice" role="status"></p></main>
+<dialog id="person"><form><h1>Add teammate</h1><label>Name<input name="name" required maxlength="100" autofocus></label>
+<label>Role and instructions<textarea name="role" rows="4" maxlength="2000" placeholder="What should they help you with?"></textarea></label>
+<div><button type="button" class="cancel">Cancel</button><button class="primary">Add teammate</button></div></form></dialog>
+<dialog id="conversation"><form><h1>New chat</h1><label>Chat name<input name="title" maxlength="200" placeholder="Optional"></label>
+<fieldset><legend>Choose one or more teammates</legend><section id="choices"></section></fieldset>
+<div><button type="button" class="cancel">Cancel</button><button class="primary">Start chat</button></div></form></dialog>
+<dialog id="models"><form><h1>Local model</h1><p>Replies use a model on this computer. Only the selected teammate’s role and recent messages are sent to the local endpoint.</p>
+<label>Model<select name="model"></select></label><p id="modelHint" role="status"></p>
+<div><button type="button" class="cancel">Cancel</button><button class="primary">Save</button></div></form></dialog>
+<dialog id="library"><header><strong id="heading"></strong><button type="button" class="cancel">Close</button></header>
+<form id="taskform"><div><input name="text" placeholder="Add a to-do" aria-label="To-do" required maxlength="500"><button class="primary">Add</button></div></form>
+<form id="fileform"><label>File up to 16 MiB<input type="file" required></label><button class="primary">Save to Vault</button></form>
+<section id="items"></section></dialog></body></html>

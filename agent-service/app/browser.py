@@ -855,7 +855,7 @@ async def commit(owner_id: str, sid: str, element: str, tab: str = "main") -> di
 
 
 def _sig(owner_id: str, key: str, exp: int) -> str:
-    secret = hashlib.sha256(b"browser-shot:" + (config.SUPABASE_SERVICE_ROLE_KEY or "dev").encode()).digest()
+    secret = hashlib.sha256(b"browser-shot:" + (config.env("TL_LINK_SECRET") or config.SUPABASE_SERVICE_ROLE_KEY or "dev").encode()).digest()
     return hmac.new(secret, f"{owner_id}:{key}:{exp}".encode(), "sha256").hexdigest()[:32]
 
 

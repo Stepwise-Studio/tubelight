@@ -1,6 +1,6 @@
 # Tubelight contract
 
-The single source of truth shared by `agent-service/` (Python) and `app/` (Expo / React Native).
+See the [generated route inventory](ROUTES.md) for the complete endpoint list. This guide summarizes the behavior shared by `agent-service/` (Python) and `app/` (Expo / React Native).
 Change it here first, then in code.
 
 ## Layout
@@ -15,10 +15,10 @@ tubelight/
 
 ## Who talks to what
 
-- **App → Supabase directly** (supabase-js, user JWT, RLS) for all plain CRUD:
+- **App → Supabase directly** (supabase-js, user JWT, RLS) for remaining CRUD:
   teammates, projects, project_members, event_rules, push_tokens, and reading
-  threads, messages, approvals, activity, runs, events, profiles.
-- **App → agent-service** only for things that run the engine or need secrets (table below).
+  threads, approvals, activity, runs, events, profiles. Older servers without v1 support use direct message reads.
+- **App → agent-service** for versioned history, agent operations and integrations (selected routes below).
   Every call sends `Authorization: Bearer <supabase access_token>`. The service verifies it
   by calling `GET {SUPABASE_URL}/auth/v1/user` (cached ~5 min per token) and acts as that user.
 - **agent-service → Supabase** with the service role key (bypasses RLS; it must always set `owner_id`).
@@ -51,7 +51,11 @@ See `supabase/migrations/0001_init.sql`. Key rules:
 | `GET /health` | | `{ok, llm, db, docker, composio, push}` booleans | no auth. `llm` = at least one provider key; `push` is always true (Expo push needs no server keys) |
 | `GET /models` | | `[{id, name, provider, context_length}]` | free, tool-capable models of every provider with a key. `id` is `<provider>:<model>` (see Models) |
 | `GET /templates` | | `[{role, name, handle, bio, system_prompt, allowed_toolkits, avatar_shape, color}]` | default teammates (developer, tester, social, email); no auth |
-| `POST /threads/{thread_id}/messages` | `{text, mentions?: uuid[]}` | `{message, run_id}` | inserts the user message, starts a background run, returns immediately |
+| `PUT /v1/threads/{thread_id}/read` | `through` with timezone | `{ok}` | Advances the read marker up to the latest stored message. Older and repeated receipts are harmless. |
+| `GET /v1/workspace` | none | teammates, projects, members, threads, approvals, runs, previews | Owner-scoped snapshot with one latest message per thread |
+| `GET /v1/threads/{thread_id}/approvals` | none | `{approvals}` | Returns 404 for inaccessible threads |
+| `GET /v1/threads/{thread_id}/messages` | `limit` 1–100 (default 50), optional opaque URL-encoded `cursor` | `{messages, next_cursor}` | Newest first by timestamp then UUID. Null cursor ends pagination. Invalid cursor returns 400, inaccessible thread returns 404. |
+| `POST /v1/threads/{thread_id}/messages` (legacy alias without /v1) | `{text, client_id?, mentions?, reply_to?, attachments?, apps?, voice_task?}` | `{message, run_id}` | Reuse the original client ID and identical body after a lost response. A different payload for the same owner, thread and key returns 409. Omitting the key disables deduplication. |
 | `POST /runs/{run_id}/cancel` | | `{ok}` | |
 | `POST /approvals/{id}` | `{action: "approve"\|"reject", args?: object, note?: string}` | `{ok, status}` | `args` = edited draft (edit+approve). Resumes the paused graph. 409 if already decided or no longer active (a newer message in the thread expires pending approvals) |
 | `GET /memories?scope=teammate\|project\|user&id=<uuid>` | | `[{key, text, created_at, updated_at}]` | |
@@ -96,15 +100,13 @@ A `status` with state `idle` ends the run's typing indicator; drop any ghost bub
 - `email` events: the teammate scores importance 1-5 and only posts (and pushes) at 4 or more.
 - `schedule` rules: `match.cron` is a 5-field cron evaluated in **UTC**, fired at most once per slot.
 
-## Push (Expo)
+## Push delivery
 
-The app registers its Expo push token in `push_tokens(token, owner_id, platform)`. The service sends
-`POST https://exp.host/--/api/v2/push/send` with `[{to, title, body, data: {thread_id}, sound: "default"}]`
-for approval requests and proactive teammate posts, and deletes tokens that come back `DeviceNotRegistered`.
+Android devices with native FCM tokens receive data-only messages when the matching Firebase service account is configured. Otherwise the service uses registered Expo tokens where available. The health flag indicates code support only. It does not confirm credentials or delivery. Approvals and questions dispatch immediately. Replies wait up to 20 seconds for additional replies in the same conversation. On restart the background owner recovers stored bundles and rechecks preferences. Transport is best effort.
 
 ## Models
 
-Teammate `model` ids are `<provider>:<model>` with provider `openrouter`, `groq`, `gemini` or `mistral`,
+Teammate `model` ids are `<provider>:<model>` with providers listed in [llm.py](../agent-service/app/llm.py),
 e.g. `openrouter:nvidia/nemotron-3-super-120b-a12b:free`, `groq:openai/gpt-oss-120b`, `gemini:gemini-2.5-flash`.
 A bare id (no known provider prefix) is an OpenRouter id. On 429 / 5xx / timeouts / provider errors a run
 falls back through `LLM_FALLBACKS` (only providers with a key).
@@ -124,3 +126,21 @@ COMPOSIO_API_KEY?, APP_URL, CORS_ORIGINS (http://localhost:8081 is always allowe
 WORKSPACES_DIR?`. See `agent-service/.env.example`.
 
 `app/.env` (never committed): `EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_ANON_KEY, EXPO_PUBLIC_AGENT_URL`.
+
+### Operational signals and replay
+
+The health endpoint keeps `ok` for process liveness. Check `db` for durable storage readiness. It probes the checkpoint table through the live pool with a two-second timeout and returns false for volatile storage, connection failure or timeout. It recovers on the next successful probe.
+
+The health endpoint also reports `activity_degraded`, `broadcast_degraded` and `memory_degraded`. Each flag means that this process recorded at least three failures for that subsystem over the previous minute. They reset on restart. A false flag does not prove the provider is reachable.
+
+A phone action older than three minutes is never executed automatically. After the first history snapshot, the Android client reports newly observed expired actions once. Scrolling into older history is silent.
+
+## Server discovery and keyed writes
+
+Android offers server selection on the signed-out screen. It checks `GET /v1/instance` over HTTPS without credentials before accepting an installation. Publish a stable `TL_INSTANCE_ID` and the matching public Supabase `TL_PUBLISHABLE_KEY` for this transition. Unknown API versions and unsupported sign-in providers stop setup. Changing servers reloads the app. Selected installations use separate session and offline storage keys. Built-in settings retain the existing session.
+
+Apply migration 0008 before deploying keyed sends. The service calls `create_message_run` to commit the message and its initial run together. Only the insert winner dispatches the graph. A retry with a different payload returns 409. A committed run still needs recovery if the worker exits before dispatch.
+
+## Generated client
+
+Run `python -m scripts.client_contract` from the service directory after changing v1 routes. Commit both `docs/v1.openapi.json` and `app/src/lib/tubelight-v1.ts`. The generated functions take an injected transport for authentication, HTTP errors and body decoding. For binary content use a transport that returns a Blob. Responses with no declared model remain unknown unless the caller supplies a type. Android uses the generated workspace, history and read receipt methods.

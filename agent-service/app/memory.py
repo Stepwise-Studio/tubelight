@@ -107,6 +107,40 @@ async def init(embed_fn=embed) -> None:
     db_ok = True
 
 
+_probe: asyncio.Task[bool] | None = None
+_PROBE_TIMEOUT = 2.0
+
+
+async def database_ready() -> bool:
+    """Check the live checkpoint pool without holding up liveness indefinitely."""
+    global _probe
+    if not db_ok or _pool is None:
+        return False
+    # psycopg cancellation can itself block on a broken network. Share one
+    # probe and let its cleanup finish separately from the HTTP response.
+    if _probe is None or _probe.done():
+        _probe = asyncio.create_task(_check_database())
+    task = _probe
+    if task.cancelling():
+        return False
+    done, _ = await asyncio.wait({task}, timeout=_PROBE_TIMEOUT)
+    if not done:
+        if not task.cancelling():
+            task.cancel()
+        return False
+    return not task.cancelled() and task.result()
+
+
+async def _check_database() -> bool:
+    try:
+        async with _pool.connection() as conn:
+            await conn.execute("SELECT 1 FROM langgraph.checkpoints LIMIT 0")
+        return True
+    except Exception:
+        # A later probe can recover without restarting or replacing the store.
+        return False
+
+
 async def close() -> None:
     if _pool is not None:
         await _pool.close()

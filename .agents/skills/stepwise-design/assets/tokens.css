@@ -47,7 +47,10 @@
   --danger-from: #f43f5e; --danger-to: #e11d48;
 
   /* Elevation: raised (controls, cards that lift) and float (menus, dialogs, toasts) */
-  --shadow-1: 0 1px 2px -1px rgb(0 0 0 / 0.06), 0 2px 8px -2px rgb(0 0 0 / 0.05);
+  /* Jay Dwivedi, batch 006. Near, ambient and contact layers. */
+  --shadow-1: 0 8.06px 8.06px 0 rgb(78 78 78 / 4%),
+              0 16px 40px 0 rgb(0 0 0 / 2%),
+              0 1.4px 1.3px 0 rgb(91 91 91 / 15%);
   --shadow-2: 0 8px 24px -6px rgb(0 0 0 / 0.14), 0 2px 6px -2px rgb(0 0 0 / 0.06);
   --image-outline: rgb(0 0 0 / 0.10);  /* 1px inset outline on images */
 

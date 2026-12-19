@@ -289,7 +289,7 @@ function FindBar({ top, matches, hit, onFind, onStep, onClose }: {
         <IconButton icon={ArrowLeft01Icon} iconSize={22} accessibilityLabel="Close search" onPress={onClose} />
         <View style={{ flex: 1, height: 40, borderRadius: 20, backgroundColor: c.panel2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, gap: 8 }}>
           <Icon icon={Search01Icon} size={16} color="ink3" />
-          <TextInput value={q} onChangeText={setQ} autoFocus placeholder="Find in document" placeholderTextColor={c.ink4} returnKeyType="search"
+          <TextInput accessibilityLabel="Find in document" value={q} onChangeText={setQ} autoFocus placeholder="Find in document" placeholderTextColor={c.ink2} returnKeyType="search"
             onSubmitEditing={() => onStep(1)} selectionColor={c.tube} cursorColor={c.tube} style={{ flex: 1, color: c.ink, fontSize: 15, paddingVertical: 0 }} />
           {matches && <Text variant="footnote" color="ink3" tabular>{n ? `${hit + 1} of ${n}${n >= 500 ? '+' : ''}` : 'None'}</Text>}
         </View>

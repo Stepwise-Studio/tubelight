@@ -29,9 +29,11 @@ class FakeDB:
     def _ok(row: dict, key: str, cond: str) -> bool:
         if key in ("select", "order", "limit"):
             return True
-        if key == "or":  # (text.ilike.*a*,text.ilike.*b*)
+        if key in ("or", "and"):
             parts = re.split(r",(?![^()]*\))", cond[1:-1])  # commas outside an in.(...) list
-            return any(FakeDB._ok(row, *c.split(".", 1)) for c in parts)
+            combine = any if key == "or" else all
+            return combine(FakeDB._ok(row, "and", c[3:]) if c.startswith("and(")
+                           else FakeDB._ok(row, *c.split(".", 1)) for c in parts)
         op, _, val = cond.partition(".")
         if "->>" in key:
             col, sub = key.split("->>")
@@ -40,7 +42,7 @@ class FakeDB:
             v = row.get(key)
         s = str(v).lower() if isinstance(v, bool) else str(v)
         return {"eq": lambda: s == val, "in": lambda: s in val.strip("()").split(","), "gte": lambda: s >= val,
-                "gt": lambda: s > val, "ilike": lambda: val.strip("*").lower() in s.lower(), "neq": lambda: s != val,
+                "lt": lambda: s < val, "gt": lambda: s > val, "ilike": lambda: val.strip("*").lower() in s.lower(), "neq": lambda: s != val,
                 "like": lambda: s.startswith(val.rstrip("*")),  # ponytail: trailing-* prefixes only
                 "not": lambda: not FakeDB._ok(row, key, val),
                 "is": lambda: v is None if val == "null" else s == val}[op]()
@@ -50,8 +52,8 @@ class FakeDB:
 
     async def select(self, table: str, params: dict[str, str]) -> list[dict]:
         out = [r for r in self.tables.get(table, []) if all(self._ok(r, k, c) for k, c in params.items())]
-        if "order" in params:
-            col, _, way = params["order"].partition(".")
+        for order in reversed(params["order"].split(",")) if "order" in params else ():
+            col, _, way = order.partition(".")
             out.sort(key=lambda r: str(r.get(col, "")), reverse=way == "desc")
         return [dict(r) for r in out[: int(params.get("limit", 10**6))]]
 
@@ -65,6 +67,28 @@ class FakeDB:
             row.setdefault("started_at", row.pop("created_at"))
         self.tables.setdefault(table, []).append(row)
         return dict(row)
+
+    async def rpc(self, function: str, args: dict) -> dict:
+        if function != "create_message_run":
+            raise AssertionError(f"Unexpected RPC: {function}")
+        keys = {"owner_id": args["p_owner_id"], "thread_id": args["p_thread_id"],
+                "client_id": args["p_client_id"]}
+        message = next((r for r in self.tables.get("messages", []) if all(r.get(k) == v for k, v in keys.items())), None)
+        created_message = message is None
+        if created_message:
+            message = await self.insert("messages", {**keys, "sender_type": "user", "text": args["p_text"],
+                "mentions": args["p_mentions"] or [], "reply_to": args["p_reply_to"], "meta": args["p_meta"],
+                "request_hash": args["p_request_hash"]})
+        run = next((r for r in self.tables.get("runs", []) if r.get("id") == message["id"]), None)
+        created = run is None
+        if created:
+            run = await self.insert("runs", {"id": message["id"], "owner_id": args["p_owner_id"],
+                "thread_id": args["p_thread_id"], "teammate_id": args["p_teammate_id"],
+                "trigger": "message", "status": "running"})
+        stored = next(r for r in self.tables["messages"] if r["id"] == message["id"])
+        stored["run_id"] = run["id"]
+        message["run_id"] = run["id"]
+        return {"message": dict(message), "run_id": run["id"], "created": created}
 
     async def update(self, table: str, match: dict[str, str], values: dict) -> list[dict]:
         hit = [r for r in self.tables.get(table, []) if all(self._ok(r, k, c) for k, c in match.items())]
@@ -113,7 +137,7 @@ def fake_embed(texts: list[str]) -> list[list[float]]:
 @pytest.fixture
 async def env(monkeypatch):
     fdb = FakeDB()
-    for name in ("select", "one", "insert", "update", "delete", "broadcast"):
+    for name in ("select", "one", "insert", "update", "delete", "broadcast", "rpc"):
         monkeypatch.setattr(db, name, getattr(fdb, name))
 
     async def no_tz(user_id: str) -> None:
