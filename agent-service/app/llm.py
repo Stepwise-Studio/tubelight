@@ -20,7 +20,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
-from . import config, provider_budget, usage
+from . import config, provider_budget, provider_policy, usage
 
 log = logging.getLogger(__name__)
 
@@ -97,10 +97,25 @@ def is_free(model_id: str) -> bool:
     return model.endswith(":free") or any(m["id"] == f"openrouter:{model}" for m in _models[1])
 
 
-def eligible(model_id: str) -> bool:
-    """Whether a configured model can be dispatched without implicit paid access."""
-    provider, _ = parse(model_id)
-    return provider in PROVIDERS and bool(key(provider)) and is_free(model_id)
+def eligible(model_id: str, operation: str = "chat") -> bool:
+    """Require adapter support and credentials for each candidate, including fallbacks."""
+    provider, name = parse(model_id)
+    if not name.strip() or operation not in provider_policy.ADAPTERS[provider].operations:
+        return False
+    if not key(provider) or not is_free(model_id):
+        return False
+    if operation == "memory":
+        return model_id == config.MEM_MODEL and bool(config.env("MICROSOFT_AZURE_ENDPOINT"))
+    if operation in {"voice", "dictation"}:
+        return name == (config.LIVE_MODEL if operation == "voice" else config.DICTATE_MODEL)
+    if operation in {"tools", "json"}:
+        if NOT_CHAT.search(name):
+            return False
+        # Optional per-operation allowlists narrow deployments with mixed model capabilities.
+        allowed = config.env("LLM_" + operation.upper() + "_MODELS")
+        if allowed:
+            return (provider, name) in {parse(m.strip()) for m in allowed.split(",") if m.strip()}
+    return True
 
 
 _cool: dict[str, float] = {}  # model name -> when (monotonic) it's worth trying again after a 429
@@ -227,6 +242,8 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
 
 def _one(model_id: str, retries: int = 1) -> ChatOpenAI:
     provider, model = parse(model_id)
+    if provider == "azure" and not eligible(model_id, "memory"):
+        raise PaidModelError("Azure requires an explicitly configured memory deployment.")
     if not is_free(model_id):
         raise PaidModelError(f"{model_id} is not a free model, so Tubelight won't call it.")
     global _http
@@ -259,10 +276,11 @@ def chat_model(model: str | None = None, tools: list[BaseTool] | None = None, si
     primary = model or config.DEFAULT_MODEL
     # Only operator-selected fallbacks may receive the conversation.
     ids: list[str] = []
+    operation = "tools" if tools else "json" if json else "chat"
     for m in [primary, *fallbacks()]:
         if parse(m) in [parse(i) for i in ids] or (m != primary and not key(parse(m)[0])):
             continue  # already in the chain, or a provider without a key
-        if not eligible(m):  # e.g. a teammate still set to a model that has since become paid-only
+        if not eligible(m, operation):  # e.g. a teammate still set to a model that has since become paid-only
             log.warning("skipping %s: provider unavailable or model not eligible", m)
             continue
         ids.append(m)
@@ -328,7 +346,7 @@ async def free_tool_models() -> list[dict[str, Any]]:
     """Free, tool-capable models of every provider with a key. Cached for an hour."""
     global _models
     if _models[1] and _models[0] > time.time():
-        return _models[1]
+        return [m for m in _models[1] if eligible(m["id"], "tools")]
     live = [p for p in PROVIDERS if key(p) and p != "azure"]
     async with httpx.AsyncClient(timeout=20) as c:
         results = await asyncio.gather(*(_list(p, c) for p in live), return_exceptions=True)
@@ -336,7 +354,7 @@ async def free_tool_models() -> list[dict[str, Any]]:
     if not out and results and isinstance(results[0], Exception):
         raise results[0]
     _models = (time.time() + 3600, out)
-    return out
+    return [m for m in out if eligible(m["id"], "tools")]
 
 
 async def context_window(model: str) -> int:

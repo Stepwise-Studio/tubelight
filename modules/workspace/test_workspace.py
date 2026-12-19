@@ -11,6 +11,79 @@ from workspace import Project, WorkspaceError
 
 class WorkspaceTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/bwrap").exists(), "needs bubblewrap")
+    def test_offline_project_handoff(self):
+        from concurrent.futures import ThreadPoolExecutor
+        tasks = Path(self.tmp.name) / "tasks"
+        patch = Path(self.tmp.name) / "review.patch"
+        preview_script = """
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from threading import Thread
+from urllib.request import urlopen
+server = HTTPServer(('127.0.0.1', 0), SimpleHTTPRequestHandler)
+Thread(target=server.serve_forever, daemon=True).start()
+with urlopen(f'http://127.0.0.1:{server.server_port}/index.html', timeout=2) as response:
+    assert response.status == 200
+    print(response.read().decode(), flush=True)
+import time
+time.sleep(60)
+"""
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with self.project.grant_execution(tasks, isolated=True) as grant:
+                tree = grant.create_worktree("acceptance")
+                (tree/"build.py").write_text(
+                    "from pathlib import Path\nPath('index.html').write_text('<b>' + Path('hello.txt').read_text().strip() + '</b>')\n")
+                (tree/"test_build.py").write_text(
+                    "from pathlib import Path\nimport unittest\nclass Page(unittest.TestCase):\n"
+                    "    def test_html(self): self.assertEqual(Path('index.html').read_text(), '<b>hello</b>')\n")
+                for args in (["python3", "build.py"], ["python3", "-B", "-m", "unittest", "test_build"]):
+                    result = grant.run(tree, args).run()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.receipt["execution"], "offline")
+                missing = grant.run(tree, ["no-such-tool-tubelight"]).run()
+                self.assertNotEqual(missing.returncode, 0)
+                self.assertIn("no-such-tool-tubelight", missing.stderr)
+                preview = grant.start_preview(tree, ["python3", "-c", preview_script])
+                deadline = time.monotonic() + 5
+                while "<b>hello</b>" not in preview.logs()[0] and time.monotonic() < deadline:
+                    time.sleep(.025)
+                self.assertIn("<b>hello</b>", preview.logs()[0])
+                self.assertTrue(preview.running)
+                for marker in ("cancel", "shutdown"):
+                    cmd = grant.run(tree, ["python3", "-c",
+                        f"import time; open('{marker}', 'w').close(); time.sleep(60)"], timeout=10)
+                    done = workers.submit(cmd.run)
+                    deadline = time.monotonic() + 3
+                    while not (tree/marker).exists() and time.monotonic() < deadline:
+                        time.sleep(.025)
+                    self.assertTrue((tree/marker).exists())
+                    (tree/marker).unlink()
+                    if marker == "cancel":
+                        cmd.cancel()
+                        self.assertTrue(done.result(timeout=3).receipt["cancelled"])
+                        self.assertTrue(preview.running)
+                pending = grant.run(tree, ["true"])
+            self.assertTrue(done.result(timeout=3).cancelled)
+            self.assertFalse(preview.running)
+            with self.assertRaises(WorkspaceError):
+                pending.run()
+        old = grant.diff(tree)
+        (tree/"hello.txt").write_text("retained edit\n")
+        with self.assertRaises(WorkspaceError):
+            grant.export_diff(tree, patch, reviewed=old)
+        self.assertFalse(patch.exists())
+        with self.project.grant_execution(tasks, isolated=True) as reopened:
+            reopened.resume_worktree(tree)
+            reviewed = reopened.diff(tree)
+            self.assertIn("+retained edit", reviewed)
+            reopened.export_diff(tree, patch, reviewed=reviewed)
+            self.assertEqual(patch.read_text(), reviewed)
+            subprocess.run(["git", "apply", "--check", str(patch)], cwd=self.root, check=True)
+            self.assertEqual(self.project.read_text("hello.txt"), "hello\n")
+            with self.assertRaises(WorkspaceError):
+                reopened.cleanup(tree)
+            reopened.cleanup(tree, discard_changes=True)
+
+    @unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/bwrap").exists(), "needs bubblewrap")
     def test_isolated_build_and_preview(self):
         from unittest.mock import patch
         with self.project.grant_execution(Path(self.tmp.name)/"jobs", isolated=True) as grant:
