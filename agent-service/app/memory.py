@@ -92,6 +92,8 @@ async def init(embed_fn=embed) -> None:
     async with _pool.connection() as conn:  # never let the tables fall through to `public`
         if not await (await conn.execute("select 1 from pg_namespace where nspname = 'langgraph'")).fetchone():
             raise RuntimeError("schema langgraph is missing; apply supabase/migrations/0001_init.sql first")
+        from .provider_budget import setup
+        await setup(conn)
     saver, pg_store = AsyncPostgresSaver(_pool), AsyncPostgresStore(_pool, index=index_config(embed_fn))
     await saver.setup()
     await pg_store.setup()

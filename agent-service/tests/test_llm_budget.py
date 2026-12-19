@@ -64,23 +64,23 @@ async def test_rolling_window_and_global_default(calls, monkeypatch):
     monkeypatch.delenv("LLM_RPM_GROQ")
     now = 100
     monkeypatch.setattr(llm, "time", SimpleNamespace(monotonic=lambda: now))
-    assert llm._reserve("groq", "first", 2000)
+    assert await llm._reserve("groq", "first", 2000)
     now += 59
-    assert not llm._reserve("groq", "first", 2000)
+    assert not await llm._reserve("groq", "first", 2000)
     now += 1
-    assert llm._reserve("groq", "first", 2000)
+    assert await llm._reserve("groq", "first", 2000)
 
 
 async def test_groq_default_per_model_tokens_and_expiry(calls, monkeypatch):
     monkeypatch.setenv("LLM_RPM_GROQ", "0")
     now = 100
     monkeypatch.setattr(llm, "time", SimpleNamespace(monotonic=lambda: now))
-    assert llm._reserve("groq", "first", 5000)
-    assert not llm._reserve("groq", "first", 3001)
-    assert llm._reserve("groq", "first", 3000)
-    assert llm._reserve("groq", "second", 8000)
+    assert await llm._reserve("groq", "first", 5000)
+    assert not await llm._reserve("groq", "first", 3001)
+    assert await llm._reserve("groq", "first", 3000)
+    assert await llm._reserve("groq", "second", 8000)
     now += 60
-    assert llm._reserve("groq", "first", 8000)
+    assert await llm._reserve("groq", "first", 8000)
 
 
 async def test_concurrent_token_reservations_fall_back_before_network(calls, monkeypatch):
@@ -112,11 +112,11 @@ def test_paid_and_unkeyed_models_are_ineligible(monkeypatch):
     assert not llm.eligible("groq:openai/gpt-oss-120b")
 
 
-def test_invalid_budget_and_nonpositive_cost_cannot_bypass_guard(monkeypatch):
+async def test_invalid_budget_and_nonpositive_cost_cannot_bypass_guard(monkeypatch):
     monkeypatch.setenv("LLM_RPM_GROQ", "-1")
     monkeypatch.setenv("LLM_TPM_GROQ", "invalid")
-    assert not llm._reserve("groq", "model", 0)
-    assert not llm._reserve("groq", "model", -1)
+    assert not await llm._reserve("groq", "model", 0)
+    assert not await llm._reserve("groq", "model", -1)
 
 
 def test_empty_fallback_setting_never_routes_to_another_provider(monkeypatch):
@@ -126,3 +126,37 @@ def test_empty_fallback_setting_never_routes_to_another_provider(monkeypatch):
     monkeypatch.setattr(llm, "key", lambda provider: "")
     with pytest.raises(ValueError, match="No eligible model"):
         llm.chat_model("groq:primary")
+
+
+async def test_shared_budget_independent_pools(monkeypatch, calls):
+    """Run inside pg_virtualenv with TL_TEST_BUDGET_DB=1 on an empty cluster."""
+    import os
+    if os.getenv("TL_TEST_BUDGET_DB") != "1":
+        pytest.skip("requires disposable PostgreSQL")
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+    from app import memory, provider_budget
+
+    def worker():
+        return AsyncConnectionPool("", min_size=1, max_size=3, open=False,
+                                   kwargs={"autocommit": True, "row_factory": dict_row})
+
+    async with worker() as first, worker() as second:
+        async with first.connection() as conn:
+            await conn.execute("CREATE SCHEMA langgraph")
+            await provider_budget.setup(conn)
+            await provider_budget.setup(conn)
+        pools = [first, second]
+        results = await asyncio.gather(*(
+            provider_budget.reserve(pools[i % 2], "groq", "first", 4000, 3, 8000) for i in range(12)))
+        assert sum(results) == 2
+        assert await provider_budget.reserve(second, "groq", "second", 8000, 3, 8000)
+        assert not await provider_budget.reserve(first, "groq", "third", 1, 3, 8000)
+        monkeypatch.setattr(memory, "_pool", first)
+        async with second.connection() as conn:
+            await conn.execute("UPDATE langgraph.llm_reservations SET charged_at = now() - interval '61 seconds'")
+        assert (await llm.chat_model().ainvoke("hello")).content == "api.groq.com"
+        async with second.connection() as conn:
+            await conn.execute("DROP TABLE langgraph.llm_reservations")
+        assert not await llm._reserve("groq", "first", 1)
+        assert calls == ["api.groq.com"]

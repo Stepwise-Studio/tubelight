@@ -1,11 +1,34 @@
 import { selected, supabase } from '@/lib/supabase'
 
+import { discover } from './server-discovery'
+
 export const BASE = selected?.origin ?? process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787'
+
+// Verify before releasing a session on cold start. The server also checks
+// the pinned ID on every request in case the address changes while running.
+let verification: Promise<void> | undefined
+async function verifyInstallation() {
+  const server = selected
+  if (!server) return
+  verification ??= discover(server.origin).then(current => {
+    if (current.id !== server.id || current.authUrl !== server.authUrl) {
+      throw new Error('The installation at this address changed. Reconnect from sign-in.')
+    }
+  }).catch(error => {
+    verification = undefined
+    throw new ApiError(error.message, 503)
+  })
+  await verification
+}
 
 /** For native players that fetch by URL themselves (voice replies). */
 export async function authHeaders(): Promise<Record<string, string>> {
+  await verifyInstallation()
   const { data } = await supabase.auth.getSession()
-  return data.session ? { Authorization: `Bearer ${data.session.access_token}` } : {}
+  const headers: Record<string, string> = {}
+  if (selected) headers['X-Tubelight-Instance'] = selected.id
+  if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`
+  return headers
 }
 
 export class ApiError extends Error {
@@ -14,11 +37,13 @@ export class ApiError extends Error {
 
 /** Calls agent-service as the signed-in user. Throws ApiError with a human-readable message. */
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}, expectedOwner?: string): Promise<T> {
+  await verifyInstallation()
   const { data } = await supabase.auth.getSession()
   if (expectedOwner !== undefined && (!expectedOwner || data.session?.user.id !== expectedOwner)) {
     throw new ApiError('The signed-in account changed.', 401)
   }
   const headers = new Headers(init.headers)
+  if (selected) headers.set('X-Tubelight-Instance', selected.id)
   if (data.session) headers.set('Authorization', `Bearer ${data.session.access_token}`)
   if (init.json !== undefined) headers.set('Content-Type', 'application/json')
 

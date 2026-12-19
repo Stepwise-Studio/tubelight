@@ -24,4 +24,10 @@ Commands are argument arrays (no implicit shell), have a timeout and combined ou
 
 Run contract tests with `python -m unittest -v` from this directory. Tests create and remove temporary synthetic Git projects only.
 
-This is an initial local library, not a UI or OS security boundary. Explicit command execution runs with the current user's host permissions. Network, device access and setup scripts need additional host policies. Shutdown cleanup is provided for normal shutdown; crash recovery, sandboxing, devcontainers and preview readiness/URL discovery are outside this module.
+This is an initial local library, not a UI or OS security boundary. Explicit command execution runs with the current user's host permissions. Network, device access and setup scripts need additional host policies. Sandboxing, devcontainers and preview readiness/URL discovery remain outside this module.
+
+## Recovering after a crash
+
+Use a stable task directory and save the checkout path returned by `create_worktree`. After restart, open the same source repository and call `project.grant_execution(task_directory).resume_worktree(checkout_path)` on a new grant. Keep that grant for diff review and cleanup. Recovery checks the Git worktree registration and repository identity. It never runs setup, resumes interrupted commands, or removes files. Receipts held only in memory are lost on a crash.
+
+On POSIX hosts with waitid and WNOWAIT, a separate Python supervisor watches a pipe owned by the calling process. When the caller dies, the supervisor stops the command or preview process group, including ordinary child processes. Commands that detach from the group or failure of the supervisor itself require host-level containment. Unsupported platforms refuse execution. The crash test kills the owner and checks that both processes release their file locks while edits remain reviewable.
