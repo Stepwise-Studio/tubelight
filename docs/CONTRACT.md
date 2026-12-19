@@ -140,3 +140,7 @@ A phone action older than three minutes is never executed automatically. After t
 Android offers server selection on the signed-out screen. It checks `GET /v1/instance` over HTTPS without credentials before accepting an installation. Publish a stable `TL_INSTANCE_ID` and the matching public Supabase `TL_PUBLISHABLE_KEY` for this transition. Unknown API versions and unsupported sign-in providers stop setup. Changing servers reloads the app. Selected installations use separate session and offline storage keys. Built-in settings retain the existing session.
 
 Apply migration 0008 before deploying keyed sends. The service calls `create_message_run` to commit the message and its initial run together. Only the insert winner dispatches the graph. A retry with a different payload returns 409. A committed run still needs recovery if the worker exits before dispatch.
+
+## Generated client
+
+Run `python -m scripts.client_contract` from the service directory after changing v1 routes. Commit both `docs/v1.openapi.json` and `app/src/lib/tubelight-v1.ts`. The generated functions take an injected transport for authentication, HTTP errors and body decoding. For binary content use a transport that returns a Blob. Responses with no declared model remain unknown unless the caller supplies a type. Android uses the generated workspace, history and read receipt methods.

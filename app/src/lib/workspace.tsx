@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 
 import { accountKey } from './account-scope'
 import { api, ApiError } from './api'
+import { tubelightV1 } from './tubelight-v1'
 import { markThreadRead } from './history'
 import { onReturn } from './app-state'
 import * as outbox from './outbox'
@@ -93,7 +94,7 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     let snapshot: {teammates: Teammate[]; projects: Project[]; members: ProjectMember[]; threads: Thread[]
       approvals: Approval[]; runs: Run[]; previews: Record<string, Preview>} | undefined
     try {
-      snapshot = await api<NonNullable<typeof snapshot>>('/v1/workspace')
+      snapshot = await tubelightV1(api).workspace_snapshot<NonNullable<typeof snapshot>>()
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404 && e.message === 'Not Found')) {
         if (loaded.current) setOffline(true)

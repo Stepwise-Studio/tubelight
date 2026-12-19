@@ -1,14 +1,15 @@
 import { ApiError, api } from '@/lib/api'
 import { supabase } from '@/lib/supabase'
+import { tubelightV1 } from './tubelight-v1'
 import type { Message } from '@/lib/types'
 
 export const PAGE = 50
 type Page = { messages: Message[]; next_cursor: string | null }
 
 export async function messagePage(threadId: string, cursor?: string): Promise<Page> {
-  const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
   try {
-    return await api<Page>(`/v1/threads/${encodeURIComponent(threadId)}/messages?limit=${PAGE}${suffix}`)
+    const page = await tubelightV1(api).message_history(threadId, PAGE, cursor)
+    return page as unknown as Page
   } catch (e) {
     // Only FastAPI's missing-route response indicates an old server. Never
     // reinterpret an ownership error, invalid cursor or outage as a legacy API.
@@ -29,7 +30,7 @@ export async function messagePage(threadId: string, cursor?: string): Promise<Pa
 
 export async function markThreadRead(threadId: string, through: string): Promise<void> {
   try {
-    await api(`/v1/threads/${encodeURIComponent(threadId)}/read`, { method: 'PUT', json: { through } })
+    await tubelightV1(api).mark_thread_read(threadId, { through })
     return
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404 && e.message === 'Not Found')) throw e
