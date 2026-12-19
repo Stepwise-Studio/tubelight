@@ -32,3 +32,13 @@ The seven phases have different sizes. One has met the exit checks listed in the
 | 6 · Workspaces | Synthetic Git tests for bounded execution, cancellation, previews, receipts and patch export. | Linux crash recovery and offline Bubblewrap previews passed. Integrate the UI, bridge isolated previews and verify other supported platforms. |
 
 Standalone desktop stays on one device. Only shared servers support pairing. Android is a companion for this release.
+
+## Repeat the Linux integration tests
+
+With the service virtual environment, Docker, pg_virtualenv, uv and a locally installed model, run the following from the repository root.
+
+```sh
+TL_TEST_LOCAL_MODEL=qwen2.5:0.5b agent-service/scripts/check_release.sh
+```
+
+The default inference endpoint is http://127.0.0.1:11434/v1. Override it with TL_TEST_LOCAL_MODEL_URL for another loopback port. The script provisions disposable databases for pgvector and shared budgets, installs the SQLite checkpoint dependencies in a temporary directory and removes its fixtures on exit. Build the browser image for browser coverage. Check the pytest skip report before counting a release gate as passed. Run the [Keycloak check](../deploy/portable/README.md) separately.
