@@ -10,6 +10,34 @@ import unittest
 from workspace import Project, WorkspaceError
 
 class WorkspaceTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/bwrap").exists(), "needs bubblewrap")
+    def test_isolated_build_and_preview(self):
+        from unittest.mock import patch
+        with self.project.grant_execution(Path(self.tmp.name)/"jobs", isolated=True) as grant:
+            tree = grant.create_worktree("offline-build")
+            script = """
+import os, socket, pathlib
+assert 'TL_SECRET' not in os.environ
+assert not pathlib.Path(%r).exists()
+assert not pathlib.Path('/var/run/docker.sock').exists()
+assert set(name for _,name in socket.if_nameindex()) <= {'lo'}
+pathlib.Path('hello.txt').write_text('offline build')
+""" % str(self.root)
+            with patch.dict(os.environ, TL_SECRET="test"):
+                result = grant.run(tree, ["python3", "-c", script]).run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("offline build", grant.diff(tree))
+            self.assertEqual(self.project.read_text("hello.txt"), "hello\n")
+            with grant.start_preview(tree, ["python3", "-u", "-m", "http.server", "0", "--bind", "127.0.0.1"]) as preview:
+                for _ in range(100):
+                    if "Serving HTTP" in preview.logs()[0]: break
+                    time.sleep(.02)
+                self.assertIn("Serving HTTP", preview.logs()[0])
+            self.assertFalse(preview.running)
+            with patch("workspace.sys.platform", "unsupported"):
+                with self.assertRaises(WorkspaceError):
+                    grant.run(tree, ["true"]).run()
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.root=Path(self.tmp.name)/"source"; self.root.mkdir()
         subprocess.run(["git","init","-q",str(self.root)],check=True)
@@ -20,6 +48,14 @@ class WorkspaceTests(unittest.TestCase):
         subprocess.run(["git","-C",str(self.root),"commit","-qm","fixture"],check=True)
         self.project=Project.open(self.root)
     def tearDown(self): self.tmp.cleanup()
+    def test_environment_is_read_only(self):
+        (self.root / "package.json").write_text("invalid JSON")
+        (self.root / "pnpm-lock.yaml").touch()
+        (self.root / "Cargo.toml").symlink_to("hello.txt")
+        (self.root / ".devcontainer").symlink_to(self.root)
+        (self.root / "devcontainer.json").touch()
+        self.assertEqual(self.project.environment(), {"node": ["package.json", "pnpm-lock.yaml"]})
+
     def test_readonly_and_escape(self):
         self.assertFalse(self.project.writable)
         self.assertEqual("hello\n",self.project.read_text("hello.txt"))

@@ -1,11 +1,10 @@
 """Private, owner-scoped binary objects. Keys include the owner as their first component."""
 import asyncio
-import os
 import json
 import time
 from cryptography.fernet import Fernet, InvalidToken
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tubelight_storage import object_path, publish
 from typing import Protocol
 from urllib.parse import quote
 
@@ -73,11 +72,8 @@ class DirectoryStore:
         path = self.root
         if not path.is_dir():
             raise FileNotFoundError("The configured blob directory is not mounted")
-        for part in _parts(owner, key):
-            path = path / part
-            if path.is_symlink():
-                raise PermissionError("Links are not supported in the blob directory")
-        return path
+        _parts(owner, key)
+        return object_path(path, key)
 
     async def read(self, owner: str, key: str) -> bytes:
         return await asyncio.to_thread(lambda: self._path(owner, key).read_bytes())
@@ -85,16 +81,7 @@ class DirectoryStore:
     def _create(self, owner: str, key: str, data: bytes) -> None:
         path = self._path(owner, key)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Publish only complete bytes. A simultaneous writer cannot overwrite a winner.
-        with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-            try:
-                temp.write(data)
-                temp.flush()
-                os.fsync(temp.fileno())
-                temp.close()
-                os.link(temp.name, path)
-            finally:
-                Path(temp.name).unlink(missing_ok=True)
+        publish(path, data)
 
     async def create(self, owner: str, key: str, data: bytes, mime: str) -> None:
         await asyncio.to_thread(self._create, owner, key, data)

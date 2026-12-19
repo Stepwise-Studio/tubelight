@@ -5,6 +5,7 @@ on:
     paths:
       - 'desktop/**'
       - 'agent-service/local_runtime/**'
+      - 'agent-service/tubelight_storage/**'
       - '.github/workflows/desktop.yml'
 permissions:
   contents: read

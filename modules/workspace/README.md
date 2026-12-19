@@ -9,7 +9,8 @@ project = Project.open("/path/to/repo")
 text = project.read_text("README.md")       # bounded, root-confined read
 
 # Explicit opt-in. The source checkout must be a clean Git working tree.
-grant = project.grant_execution("/path/to/task-worktrees")
+print(project.environment())  # manifests and lockfiles only
+grant = project.grant_execution("/path/to/task-worktrees", isolated=True)
 tree = grant.create_worktree("task/example")
 result = grant.run(tree, ["python", "-m", "pytest"], timeout=300).run()
 patch = grant.export_diff(tree, "/tmp/review.patch")
@@ -24,7 +25,7 @@ Commands are argument arrays (no implicit shell), have a timeout and combined ou
 
 Run contract tests with `python -m unittest -v` from this directory. Tests create and remove temporary synthetic Git projects only.
 
-This is an initial local library, not a UI or OS security boundary. Explicit command execution runs with the current user's host permissions. Network, device access and setup scripts need additional host policies. Sandboxing, devcontainers and preview readiness/URL discovery remain outside this module.
+Use `isolated=True` for offline Linux builds. Bubblewrap exposes the task checkout for writes and system tools under /usr and library paths for reads. Home and temporary storage are ephemeral. The preview listens inside its private network namespace. External browser access requires a separate bridge. Missing isolation support fails closed. Git worktree management still runs on the host, so use trusted repositories. Omitting the isolation flag retains the original host permissions for trusted commands. Receipts identify the execution mode.
 
 ## Recovering after a crash
 
