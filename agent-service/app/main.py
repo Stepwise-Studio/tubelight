@@ -187,21 +187,6 @@ class MessageIn(BaseModel):
     voice_task: bool = False  # sent by live voice mode (run_task): hidden in the chat, where the spoken words show instead
 
 
-async def _quoted(thread_id: str, reply_to: str | None) -> str:
-    """What the teammate sees when the user swipes to reply: the quoted message ahead of the text."""
-    if not reply_to:
-        return ""
-    q = await db.one("messages", {"id": f"eq.{reply_to}", "thread_id": f"eq.{thread_id}"})
-    if not q:
-        return ""
-    who = "their own earlier message" if q["sender_type"] == "user" else "a teammate's message"
-    if q.get("teammate_id"):
-        tm = await db.one("teammates", {"id": f"eq.{q['teammate_id']}"})
-        who = f"{tm['name']}'s message" if tm else who
-    snippet = " ".join(q["text"].split())[:400]
-    return f'[Replying to {who}: "{snippet}"]\n'
-
-
 async def _mentioned_apps(owner_id: str, asked: list[str]) -> list[str]:
     """Catalog slugs of the @mentioned apps the user has connected (or that need no sign-in); others are dropped."""
     if not asked:
@@ -302,7 +287,7 @@ async def post_message(thread_id: str, body: MessageIn, user: User = Depends(cur
                 meta["apps"] = apps
             if body.voice_task:
                 meta["voice_task"] = True
-            receipt = await db.rpc("create_message_run", {
+            receipt = await db.rpc("enqueue_message_run", {
                 "p_owner_id": user["id"], "p_thread_id": thread_id, "p_client_id": body.client_id,
                 "p_request_hash": identity["request_hash"], "p_text": body.text,
                 "p_mentions": body.mentions, "p_reply_to": body.reply_to, "p_meta": meta,
@@ -312,10 +297,7 @@ async def post_message(thread_id: str, body: MessageIn, user: User = Depends(cur
             if receipt.get("conflict") or message.get("request_hash") != identity["request_hash"]:
                 raise HTTPException(409, "This message ID was already used for a different request.")
             if receipt["created"]:
-                prompt = await _quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
-                await runs.launch(run_id, user["id"], thread_id, prompt, mentions=body.mentions,
-                                  apps=message.get("meta", {}).get("apps", []), teammate_id=thread.get("teammate_id"),
-                                  message_id=message["id"])
+                await runs.dispatch(message, thread.get("teammate_id"))
             return {"message": message, "run_id": run_id}
     if not message:
         meta = {"attachments": body.attachments} if body.attachments else {}
@@ -337,7 +319,7 @@ async def post_message(thread_id: str, body: MessageIn, user: User = Depends(cur
     if message.get("run_id"):
         return {"message": message, "run_id": message["run_id"]}
 
-    prompt = await _quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
+    prompt = await runs.quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
     run_id = await runs.start(user["id"], thread_id, prompt, mentions=body.mentions, apps=message["meta"].get("apps", []),
                               teammate_id=thread.get("teammate_id"), message_id=message["id"],
                               initial_run_id=message["id"] if key else None)
@@ -420,7 +402,7 @@ async def retry_message(message_id: str, user: User = Depends(current_user)):
                                  "Run now to try it again.")
     await db.delete("messages", {"thread_id": f"eq.{m['thread_id']}", "kind": "eq.error", "created_at": f"gt.{m['created_at']}"})
     attachments = (m.get("meta") or {}).get("attachments") or []
-    prompt = await _quoted(m["thread_id"], m.get("reply_to")) + m["text"] + await files.describe(user["id"], attachments)
+    prompt = await runs.quoted(m["thread_id"], m.get("reply_to")) + m["text"] + await files.describe(user["id"], attachments)
     run_id = await runs.start(user["id"], m["thread_id"], prompt, mentions=m.get("mentions") or [],
                               apps=(m.get("meta") or {}).get("apps") or [],
                               teammate_id=thread.get("teammate_id"), message_id=message_id)

@@ -28,6 +28,7 @@ services:
       - ./bootstrap.sql:/sql/bootstrap.sql:ro
       - ../../supabase/migrations/0007_device_pairings.sql:/sql/002.sql:ro
       - ../../supabase/migrations/0008_atomic_message_runs.sql:/sql/003.sql:ro
+      - ../../supabase/migrations/0009_pending_dispatch.sql:/sql/004.sql:ro
       - ./001.sql:/sql/001.sql:ro
     command: ["sh", "-ec", "chown 1000:1000 /run/tubelight /data && exec psql -X -h db -U postgres -f /sql/bootstrap.sql"]
   records:

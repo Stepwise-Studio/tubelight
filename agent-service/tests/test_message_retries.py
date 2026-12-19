@@ -73,3 +73,28 @@ async def test_atomic_failure_leaves_no_partial_message_or_run(api, sends, monke
     assert replay.status_code == 200
     assert len(fdb.rows("messages")) == len(fdb.rows("runs")) == len(spawned) == 1
     assert fdb.rows("messages")[0]["run_id"] == replay.json()["run_id"] == spawned[0]
+
+
+async def test_commit_before_dispatch_recovered_once(api, sends, monkeypatch):
+    fdb, spawned = sends
+    with monkeypatch.context() as patch:
+        async def stopped(*args):
+            pass
+        patch.setattr(runs, "dispatch", stopped)
+        receipt = (await api.post(URL, json=BODY)).json()
+    run = fdb.rows("runs")[0]
+    assert run["dispatch_pending"] and not spawned
+    message = fdb.rows("messages")[0]
+    await asyncio.gather(runs.sweep_orphans(), runs.dispatch(message, None))
+    assert spawned == [receipt["run_id"]]
+    assert not fdb.rows("runs")[0]["dispatch_pending"]
+    assert (await api.post(URL, json=BODY)).json() == receipt
+    assert len(spawned) == 1
+
+
+async def test_cancelled_run_cannot_be_claimed(api, sends):
+    fdb, spawned = sends
+    await api.post(URL, json=BODY)
+    await db.update("runs", {"id": "eq." + spawned[0]}, {"status": "cancelled", "dispatch_pending": True})
+    await runs.dispatch(fdb.rows("messages")[0], None)
+    assert len(spawned) == 1
