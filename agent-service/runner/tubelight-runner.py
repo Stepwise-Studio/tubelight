@@ -23,6 +23,9 @@ import io
 import json
 import os
 import platform
+import random
+import http.client
+from datetime import datetime, timezone
 import re
 import shlex
 import shutil
@@ -38,7 +41,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "19"  # 19: the hotkey works right after a log-in; 18: switches to an open tab, waits for you to finish speaking, a rounder card; 17: websites in your own browser (open, read whole pages, typing pages notice), posts/sends only after a yes, files opened on the computer, the hotkey's worker; 16: the hotkey (say it, it's done), windows moved/resized between monitors (a shell extension), looks 3x faster, keys lent to the right app, text fields read again, says when an app didn't react; 15: folders kept in sync with the Vault; 14: fetches a missing part; 13: using apps (read windows, click, type, keys, open apps); 12: one monitor's screenshot; 11: GNOME apps are closable; 10: screenshots, closing apps; 9: live apps; 8: the window updates on open; 7: long jobs, status; 6: files both ways; 5: updates itself; 3: full access from its chat; 4: admin commands with a password typed on the phone
+VERSION = "20"  # 19: the hotkey works right after a log-in; 18: switches to an open tab, waits for you to finish speaking, a rounder card; 17: websites in your own browser (open, read whole pages, typing pages notice), posts/sends only after a yes, files opened on the computer, the hotkey's worker; 16: the hotkey (say it, it's done), windows moved/resized between monitors (a shell extension), looks 3x faster, keys lent to the right app, text fields read again, says when an app didn't react; 15: folders kept in sync with the Vault; 14: fetches a missing part; 13: using apps (read windows, click, type, keys, open apps); 12: one monitor's screenshot; 11: GNOME apps are closable; 10: screenshots, closing apps; 9: live apps; 8: the window updates on open; 7: long jobs, status; 6: files both ways; 5: updates itself; 3: full access from its chat; 4: admin commands with a password typed on the phone
 HERE = Path(__file__).resolve().parent
 SERVER = (HERE / "server.txt").read_text().strip() if (HERE / "server.txt").exists() else ""  # set by the .deb
 CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "tubelight"
@@ -108,15 +111,27 @@ def save(c: dict) -> None:
     CONF_FILE.chmod(0o600)
 
 
+class NoPollRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+_poll_open = urllib.request.build_opener(NoPollRedirect()).open
+
+
 def api(c: dict, path: str, body: dict | None = None, timeout: float = 40) -> tuple[int, dict | None]:
     req = urllib.request.Request(c["url"].rstrip("/") + path, data=json.dumps(body or {}).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": f"tubelight-runner/{VERSION}",
                                           **({"Authorization": f"Bearer {c['token']}"} if c.get("token") else {})})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        opener = _poll_open if path == "/runner/poll" else urllib.request.urlopen
+        with opener(req, timeout=timeout) as r:
             raw = r.read()
             return r.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
+        if path == "/runner/poll":
+            e.close()
+            return e.code, None
         try:
             return e.code, json.loads(e.read() or b"{}")
         except ValueError:
@@ -814,12 +829,65 @@ def start_voice(c: dict) -> None:
     tubelight_voice.Voice(load, api, lambda: _driver(load(), {"full": True})).start()
 
 
+class PollGate:
+    """One synchronous caller, no reconnect timers. Minimum two seconds between starts."""
+    def __init__(self):
+        self.attempt = self.failures = 0
+        self.due = 0.0
+        self.blocked = None
+
+    def ready(self, c):
+        return self.blocked != (c["url"], c["token"]) and time.monotonic() >= self.due
+
+    def request(self, c, info):
+        self.attempt += 1
+        start = time.monotonic()
+        probe = self.failures >= 6
+        error = None
+        try:
+            status, job = api(c, "/runner/poll", info, timeout=60)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            status, job, error = None, None, type(exc).__name__
+        end = time.monotonic()
+        self.blocked = None
+        if status is not None and 200 <= status < 300:
+            self.failures = 0
+            state, delay = "closed", max(0, start + 2 - end)
+        elif status is not None and 400 <= status < 500:
+            self.blocked = (c["url"], c["token"])
+            state, delay = "blocked", None
+            print(f"ERROR: poll HTTP {status}. Polling stopped. Check server and pairing.", file=sys.stderr, flush=True)
+        else:
+            self.failures = min(6, self.failures + 1)
+            if self.failures == 6:
+                state, delay = "open", random.uniform(300, 330)
+            else:
+                state, delay = "backoff", min(60, 2 ** self.failures * random.uniform(1, 1.25))
+        self.due = max(start + 2, end + (delay or 0))
+        print(json.dumps(dict(event="runner.poll", timestamp=datetime.now(timezone.utc).isoformat(),
+                              attempt=self.attempt, status=status, error=error, probe=probe,
+                              latency_ms=round((end-start)*1000), backoff_s=delay, breaker=state)), flush=True)
+        return status, job
+
+
 def run() -> None:
+    import fcntl
+    CONF.mkdir(parents=True, exist_ok=True)
+    with (CONF / "poll.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Runner already active for this profile.", flush=True)
+            return
+        _run()
+
+
+def _run() -> None:
     docker = docker_ok()
     if docker:
         threading.Thread(target=lambda: _quiet(setup, load()), daemon=True).start()
     print(f"Tubelight runner {VERSION}. Sandboxes: {'yes' if docker else 'no (Docker not available)'}. Ctrl+C stops all access.", flush=True)
-    wait, first = 2, True
+    gate, first = PollGate(), True
     me = Path(__file__).resolve()
     born = me.stat().st_mtime
     checked = 0.0
@@ -843,25 +911,24 @@ def run() -> None:
             note(online=False, paused=bool(c.get("paused")))
             time.sleep(3)
             continue
+        if not gate.ready(c):
+            time.sleep(3 if gate.blocked else min(3, max(0, gate.due - time.monotonic())))
+            continue
         info = {"folders": [str(f) for f in folders(c)], "docker": docker, "shell": bool(shutil.which("bwrap")),
                 "full": c.get("full_access", True), "apps": bool(c.get("use_apps")), "stats": stats(),
                 "version": VERSION, "os": f"{platform.system()} {platform.release()}", **({"wait": 0} if first else {})}
-        try:
-            status, job = api(c, "/runner/poll", info, timeout=60)
-            first = False
+        status, job = gate.request(c, info)
+        first = False
+        if status is None or not 200 <= status < 300:
+            note(online=False, error=f"Poll HTTP {status}" if status else "Server unavailable")
             if status == 401:
-                print("This computer was removed in the app; unlinking.", flush=True)
-                save({k: v for k, v in load().items() if k not in ("token", "id")})
-                continue
-            note(online=True, seen=time.time(), error=None, paused=False)
-            if status == 200 and job:
-                threading.Thread(target=handle, args=(c, job), daemon=True).start()
-            wait = 2
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
-            note(online=False, error=str(e)[:200])
-            print(f"Can't reach the server ({e}); retrying in {wait}s", flush=True)
-            time.sleep(wait)
-            wait = min(wait * 2, 60)
+                current = load()
+                if (current.get("url"), current.get("token")) == gate.blocked:
+                    save({k: v for k, v in current.items() if k not in ("token", "id")})
+            continue
+        note(online=True, seen=time.time(), error=None, paused=False)
+        if status == 200 and job:
+            threading.Thread(target=handle, args=(c, job), daemon=True).start()
 
 
 def _quiet(f, *a) -> None:
