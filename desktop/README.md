@@ -8,10 +8,12 @@ From the repository root, with Rust, uv and the Linux development packages below
 
 ```sh
 (cd desktop && cargo build --locked --features portable)
-uv run desktop/package_linux.py dist desktop/target/debug/tubelight-desktop
+uv run desktop/package_desktop.py dist desktop/target/debug/tubelight-desktop
 ```
 
 Use the actual binary path if you override `CARGO_TARGET_DIR`. Only the portable feature launches the bundled runtime. This is a development build without installer, signing or update support.
+
+Cross-platform CI builds unsigned preview archives. Windows uses a ZIP with Tubelight.exe, while Linux and macOS use tar archives. The macOS archive is a developer preview without a signed application bundle. The workflow tests the extracted runtime twice under a temporary profile. Linux also checks that the native window opens and closes.
 
 ## Run from source
 

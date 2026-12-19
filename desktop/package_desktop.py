@@ -2,7 +2,7 @@
 # requires-python = ">=3.12,<3.13"
 # dependencies = ["pyinstaller==6.22.3", "fastapi==0.141.1", "httpx==0.28.1", "pydantic==2.13.5", "uvicorn==0.54.0"]
 # ///
-"""Create an unsigned, relocatable Linux prototype archive from a portable shell build."""
+"""Create an unsigned, relocatable desktop preview archive from a portable shell build."""
 import hashlib
 import platform
 import shutil
@@ -16,8 +16,7 @@ service = root.parent / "agent-service"
 
 
 def main():
-    if sys.platform != "linux":
-        raise SystemExit("Build this Linux preview on Linux.")
+    windows = sys.platform == "win32"
     output = Path(sys.argv[1]).resolve()
     output.mkdir(parents=True, exist_ok=True)
     shell = Path(sys.argv[2]).resolve(strict=True)
@@ -30,11 +29,11 @@ def main():
         for relative in ("local_runtime/web", "app/faces", "app/fonts"):
             command.extend(["--add-data", f"{service / relative}:{relative}"])
         subprocess.run([*command, str(root / "sidecar.py")], check=True, cwd=stage)
-        shutil.copy2(shell, bundle / "Tubelight")
+        shutil.copy2(shell, bundle / ("Tubelight.exe" if windows else "Tubelight"))
         shutil.copy2(root.parent / "LICENSE", bundle)
         shutil.copy2(root / "README.md", bundle)
-        name = f"Tubelight-Desktop-Linux-{platform.machine()}"
-        archive = Path(shutil.make_archive(str(output / name), "gztar", stage, bundle.name))
+        name = f"Tubelight-Desktop-{platform.system()}-{platform.machine()}"
+        archive = Path(shutil.make_archive(str(output / name), "zip" if windows else "gztar", stage, bundle.name))
         with archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         Path(str(archive) + ".sha256").write_text(f"{digest}  {archive.name}\n")

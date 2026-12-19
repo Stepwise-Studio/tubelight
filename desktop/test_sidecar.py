@@ -11,11 +11,13 @@ import httpx
 
 class SidecarTest(unittest.TestCase):
     def test_restart(self):
-        with tempfile.TemporaryDirectory() as root:
+        binary = os.getenv("TL_TEST_RUNTIME")
+        command = [binary] if binary else [sys.executable, "-I", str(Path(__file__).with_name("sidecar.py"))]
+        with tempfile.TemporaryDirectory(prefix="Tubelight test ü ") as root:
             previous = None
             for _ in range(2):
                 with subprocess.Popen(
-                    [sys.executable, "-I", str(Path(__file__).with_name("sidecar.py"))],
+                    command,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                     env={**os.environ, "TL_LOCAL_DB": str(Path(root) / "session.sqlite")},
                 ) as process:

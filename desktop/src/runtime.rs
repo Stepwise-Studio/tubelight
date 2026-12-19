@@ -23,7 +23,8 @@ impl Runtime {
         let mut command = {
             let _ = root;
             let shell = std::env::current_exe()?;
-            Command::new(shell.with_file_name("runtime").join("runtime"))
+            let executable = if cfg!(windows) { "runtime.exe" } else { "runtime" };
+            Command::new(shell.with_file_name("runtime").join(executable))
         };
         #[cfg(not(feature = "portable"))]
         let mut command = {
