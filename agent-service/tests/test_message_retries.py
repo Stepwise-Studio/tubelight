@@ -98,3 +98,24 @@ async def test_cancelled_run_cannot_be_claimed(api, sends):
     await db.update("runs", {"id": "eq." + spawned[0]}, {"status": "cancelled", "dispatch_pending": True})
     await runs.dispatch(fdb.rows("messages")[0], None)
     assert len(spawned) == 1
+
+
+async def test_failed_recovery_cannot_finish_another_workers_claim(api, sends, monkeypatch):
+    fdb, spawned = sends
+    dispatch = runs.dispatch
+
+    async def stopped(*args):
+        pass
+
+    monkeypatch.setattr(runs, "dispatch", stopped)
+    receipt = (await api.post(URL, json=BODY)).json()
+
+    async def lose_race(message, teammate_id):
+        await dispatch(message, teammate_id)
+        raise TimeoutError("second worker failed preparing the prompt")
+
+    monkeypatch.setattr(runs, "dispatch", lose_race)
+    await runs.sweep_orphans()
+    assert spawned == [receipt["run_id"]]
+    assert fdb.rows("runs")[0]["status"] == "running"
+    assert not fdb.rows("activity", type="run_end")

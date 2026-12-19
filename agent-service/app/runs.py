@@ -124,7 +124,7 @@ async def sweep_orphans() -> None:
         except Exception:
             log.exception("could not check run %s for resuming", run["id"])
         await _finish(run["id"], run["owner_id"], run["thread_id"], "error", "Interrupted by a server restart.",
-                      teammate_id=run["teammate_id"])
+                      teammate_id=run["teammate_id"], pending_only=bool(run.get("dispatch_pending")))
 
 
 async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None, apps: list[str] | None = None,
@@ -200,8 +200,15 @@ def _spawn(run_id: str, coro) -> None:
 
 
 async def _finish(run_id: str, owner_id: str, thread_id: str, status: str, error: str | None = None,
-                  teammate_id: str | None = None) -> None:
-    await db.update("runs", {"id": f"eq.{run_id}"}, {"status": status, "error": error, "ended_at": db.now()})
+                  teammate_id: str | None = None, *, pending_only: bool = False) -> None:
+    match = {"id": f"eq.{run_id}"}
+    values = {"status": status, "error": error, "ended_at": db.now()}
+    if pending_only:
+        # Recovery may have lost the claim during prompt preparation.
+        match.update(status="eq.running", dispatch_pending="eq.true")
+        values["dispatch_pending"] = False
+    if not await db.update("runs", match, values) and pending_only:
+        return
     await db.activity(owner_id, "run_end", status, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id,
                       status="error" if status == "error" else "ok", output={"error": error} if error else None)
     await db.broadcast(thread_id, "status", {"run_id": run_id, "teammate_id": teammate_id, "state": "idle"})
