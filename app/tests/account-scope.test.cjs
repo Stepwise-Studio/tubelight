@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const ts = require('typescript')
 
-function phone(storage, url = 'https://one.test') {
+function phone(storage, url = 'https://one.test', selected, discover) {
   let listener, session, respond = () => Response.json({ message: { id: 'sent' } })
   const requests = []
   const auth = {
@@ -12,7 +12,7 @@ function phone(storage, url = 'https://one.test') {
     async getSession() { return { data: { session } } },
   }
   const modules = {
-    supabase: { supabase: { auth } },
+    supabase: { supabase: { auth }, selected }, 'server-discovery': { discover },
     'react-native': { AppState: { addEventListener() {} } },
     'app-state': { onReturn() {} }, react: { useSyncExternalStore: (_, get) => get(), useEffect() {} },
     ui: {}, 'expo-crypto': { randomUUID: () => 'one' },
@@ -31,7 +31,7 @@ function phone(storage, url = 'https://one.test') {
     const exports = modules[name] = {}
     vm.runInNewContext(code, { exports, Headers, __DEV__: false, process: { env: { EXPO_PUBLIC_AGENT_URL: url } },
       require: path => modules[path.split('/').at(-1)], setTimeout() {}, clearTimeout() {},
-      fetch: async (path, init) => { requests.push([path, init.headers.get('Authorization')]); return respond() } })
+      fetch: async (path, init) => { requests.push([path, init.headers.get('Authorization'), init.headers.get('X-Tubelight-Instance')]); return respond() } })
   }
   return { ...modules.outbox, ...modules['account-scope'], ...modules['offline-list'], ...modules.vault, requests,
     respond(fn) { respond = fn },
@@ -125,4 +125,29 @@ test('pending offline task edits are replayed only by their original account', a
   assert.equal(h.requests.length, 4)
   assert.equal(h.requests[2][1], 'Bearer a')
   assert.equal(list.get().unsynced, 0)
+})
+
+test('a replacement at the same URL cannot receive queued messages or the old token', async () => {
+  const storage = new Map()
+  const server = { origin: 'https://one.test', id: 'original', authUrl: 'https://auth.test' }
+  const replacement = { ...server, id: 'replacement' }
+  let current = replacement
+  const h = phone(storage, server.origin, server, async () => current)
+  h.login('a')
+  await h.enqueue(msg('a'))
+  await h.flush()
+  assert.equal(h.requests.length, 0)
+  assert.equal((await h.queuedFor('chat', 'a')).length, 1)
+  const other = phone(storage, server.origin, replacement, async () => replacement)
+  other.login('a')
+  await tick()
+  assert.equal(other.requests.length, 0)
+  current = server
+  h.respond(() => Response.json({ detail: 'changed' }, { status: 503 }))
+  await h.flush()
+  assert.equal(h.requests[0][2], server.id)
+  assert.equal((await h.queuedFor('chat', 'a')).length, 1)
+  h.respond(() => Response.json({ message: { id: 'sent' } }))
+  await h.flush()
+  assert.equal((await h.queuedFor('chat', 'a')).length, 0)
 })

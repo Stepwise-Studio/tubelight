@@ -17,6 +17,7 @@ import httpx
 import yaml
 from croniter import croniter
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from .instance_guard import InstanceGuard
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
@@ -119,6 +120,7 @@ app.include_router(pairing_router)
 # Media is already compressed (and video needs plain byte ranges): vault files pass through as they are.
 app.add_middleware(GZipMiddleware, minimum_size=1024, exclude_content_types=(
     *DEFAULT_EXCLUDED_CONTENT_TYPES, "video/*", "application/pdf", "image/heic", "image/heif"))
+app.add_middleware(InstanceGuard)
 app.add_middleware(CORSMiddleware, allow_origins=config.CORS_ORIGINS, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 

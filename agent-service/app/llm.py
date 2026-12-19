@@ -20,7 +20,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
-from . import config, usage
+from . import config, provider_budget, usage
 
 log = logging.getLogger(__name__)
 
@@ -106,14 +106,14 @@ def eligible(model_id: str) -> bool:
 _cool: dict[str, float] = {}  # model name -> when (monotonic) it's worth trying again after a 429
 
 
-# All chat callers in this process share a rolling request budget per provider.
+# Standalone callers without a server pool share a process-local rolling budget.
 # Reserve at dispatch so constructing a fallback chain never spends unused slots.
 _requests: dict[str, deque[float]] = defaultdict(deque)
 _tokens: dict[tuple[str, str], deque[tuple[float, int]]] = defaultdict(deque)
 _budget_lock = Lock()
 
 
-def _reserve(provider: str, model: str, cost: int) -> bool:
+async def _reserve(provider: str, model: str, cost: int) -> bool:
     """Atomically charge both the provider request cap and per-model token estimate."""
     def limit(name: str, default: str = "0") -> int:
         raw = config.env(name)
@@ -129,6 +129,15 @@ def _reserve(provider: str, model: str, cost: int) -> bool:
     tpm = limit(f"LLM_TPM_{provider.upper()}", "8000" if provider == "groq" else "0")
     if rpm <= 0 and tpm <= 0:
         return True
+    from . import memory
+
+    if memory._pool is not None:
+        try:
+            async with asyncio.timeout(3):
+                return await provider_budget.reserve(memory._pool, provider, model, cost, rpm, tpm)
+        except Exception:
+            log.warning("Shared %s budget unavailable, declining dispatch", provider)
+            return False
     with _budget_lock:
         now = time.monotonic()
         requests = _requests[provider]
@@ -186,7 +195,7 @@ class _Transport(httpx.AsyncBaseTransport):
         if model and not budget and str(request.url).startswith(PROVIDERS["azure"]["base"] + "/"):
             budget = "azure"
         # Estimate from the actual serialized request (including tool schemas), plus reply headroom.
-        if budget and not _reserve(budget, model, (len(request.content) + 3) // 4 + 1000):
+        if budget and not await _reserve(budget, model, (len(request.content) + 3) // 4 + 1000):
             # The SDK raises RateLimitError so LangChain advances to the next provider.
             # Local refusals are neither upstream usage nor an upstream model cooldown.
             return httpx.Response(429, request=request, headers={"x-should-retry": "false"},

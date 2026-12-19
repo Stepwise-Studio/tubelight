@@ -6,6 +6,8 @@ from threading import Event, Thread
 from typing import BinaryIO, Sequence
 from datetime import datetime, timezone
 import json
+import select
+import sys
 import os, signal, subprocess, tempfile, time
 
 class WorkspaceError(RuntimeError): pass
@@ -56,7 +58,7 @@ class Command:
         if self._proc and self._proc.poll() is None: _terminate(self._proc)
     def run(self) -> CommandResult:
         if self._cancel.is_set(): return CommandResult(self.argv, None, "", "", cancelled=True)
-        try: proc = subprocess.Popen(self.argv, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try: proc = _spawn(self.argv, self.cwd, subprocess.PIPE)
         except OSError as exc: raise WorkspaceError(f"could not start command: {exc}") from exc
         self._proc=proc; out=bytearray(); err=bytearray(); overflow=Event()
         def drain(stream: BinaryIO, dest: bytearray):
@@ -74,6 +76,7 @@ class Command:
             if time.monotonic()>=deadline: timed_out=True; _terminate(proc); break
             time.sleep(.025)
         proc.wait()
+        proc.stdin.close()
         for t in threads: t.join(timeout=2)
         proc.stdout.close(); proc.stderr.close()
         self._proc=None
@@ -82,6 +85,23 @@ class Command:
 
 class ExecutionGrant:
     def __init__(self, project: Project, parent: Path): self.project,self.parent,self._worktrees,self._previews,self.receipts=project,parent,set(),set(),[]
+    def resume_worktree(self, worktree) -> Path:
+        """Explicitly re-grant a retained checkout under the same task directory."""
+        path = Path(worktree).resolve(strict=True)
+        if (path.parent.parent != self.parent or not path.parent.name.startswith("task-")
+                or path.name != "checkout" or path == self.project.root):
+            raise WorkspaceError("not a task checkout under this grant")
+        records = _git(self.project.root, "worktree", "list", "--porcelain", "-z")
+        header = "worktree " + str(path)
+        if not any(record.split("\0", 1)[0] == header for record in records.split("\0\0")):
+            raise WorkspaceError("checkout is not registered with this project")
+        def common_dir(root):
+            return Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+        if common_dir(path) != common_dir(self.project.root) or not (path / ".git").is_file():
+            raise WorkspaceError("checkout belongs to a different repository")
+        self._worktrees.add(path)
+        return path
+
     def create_worktree(self, branch: str) -> Path:
         if not branch or branch.startswith("-") or any(c in branch for c in ("\x00","\n","\r")): raise WorkspaceError("invalid branch name")
         path=Path(tempfile.mkdtemp(prefix="task-",dir=self.parent))/"checkout"; path.parent.rmdir()
@@ -150,7 +170,7 @@ class Preview:
         self.grant,self.cwd,self.argv,self.limit=grant,cwd,tuple(argv),limit
         self.proc=None; self.output=bytearray(); self.truncated=False
     def start(self):
-        try: self.proc=subprocess.Popen(self.argv,cwd=self.cwd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+        try: self.proc=_spawn(self.argv, self.cwd, subprocess.STDOUT)
         except OSError as exc: raise WorkspaceError(f"could not start preview: {exc}") from exc
         def drain():
             while True:
@@ -163,8 +183,9 @@ class Preview:
         self.grant._receipt("preview-start",self.cwd,self.argv,None,False,False)
     def stop(self):
         if self.proc and self.proc.poll() is None: _terminate(self.proc)
-        if self.proc: self.proc.wait(); self.proc.stdout.close()
+        if self.proc: self.proc.wait(); self.proc.stdin.close()
         self.reader.join(timeout=2)
+        self.proc.stdout.close()
         self.grant._receipt("preview-stop",self.cwd,self.argv,self.proc.returncode if self.proc else None,False,False)
         self.grant._previews.discard(self)
     def logs(self): return self.output.decode(errors="replace"),self.truncated
@@ -185,11 +206,61 @@ def _git(cwd: Path,*args: str,check=True) -> str:
     if check and p.returncode: raise WorkspaceError(p.stderr.strip() or "git command failed")
     return p.stdout.strip()
 
+def _spawn(argv, cwd, stderr):
+    # A private pipe makes loss of the owner observable even after SIGKILL.
+    # Only the supervisor owns the child PID. Never signal a PID from disk.
+    if os.name != "posix" or not hasattr(os, "waitid") or not hasattr(os, "WNOWAIT"):
+        raise WorkspaceError("host execution needs POSIX process supervision")
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as status:
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", "-S", str(Path(__file__).resolve()), str(write_fd), *argv],
+                cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                start_new_session=True, pass_fds=(write_fd,),
+            )
+        finally:
+            os.close(write_fd)
+        message = status.read()
+        if message != b"ok":
+            with proc:
+                proc.stdin.close()
+            raise OSError(message.decode(errors="replace") or "supervisor failed")
+        return proc
+
+
 def _terminate(proc):
-    if proc.poll() is not None: return
-    try: os.killpg(proc.pid,signal.SIGTERM)
-    except ProcessLookupError: return
-    try: proc.wait(timeout=1)
-    except subprocess.TimeoutExpired:
-        try: os.killpg(proc.pid,signal.SIGKILL)
-        except ProcessLookupError: pass
+    # Closing the lease is also how cancellation and timeout request cleanup.
+    proc.stdin.close()
+    proc.wait(timeout=3)
+
+
+def _supervise(status_fd, argv):
+    with os.fdopen(status_fd, "wb", buffering=0) as status:
+        try:
+            child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            status.write(str(exc).encode(errors="replace"))
+            return 127
+        try:
+            status.write(b"ok")
+        except BrokenPipeError:
+            pass  # Owner died during startup. Its lease will also be closed.
+    try:
+        # Keep the leader unreaped until group cleanup so its ID cannot be reused.
+        while not os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            if select.select([0], [], [], 0.05)[0]:
+                os.killpg(child.pid, signal.SIGTERM)
+                time.sleep(0.15)
+                break
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        code = child.wait()
+    return code if code >= 0 else 128 - code
+
+
+if __name__ == "__main__":
+    sys.exit(_supervise(int(sys.argv[1]), sys.argv[2:]))

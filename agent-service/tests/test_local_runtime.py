@@ -1,9 +1,18 @@
 from concurrent.futures import ThreadPoolExecutor
 
+import os
+
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 import local_runtime as runtime
+
+
+@pytest.fixture(autouse=True)
+def isolated_model_config(monkeypatch):
+    for name in ('TL_LOCAL_MODEL', 'TL_LOCAL_MODEL_KEY', 'TL_LOCAL_MODEL_URL'):
+        monkeypatch.delenv(name, raising=False)
 
 
 def session(root):
@@ -20,8 +29,7 @@ def thread(client):
     return '/local/v1/threads/' + response.json()['id'] + '/messages'
 
 
-def test_local_restart(tmp_path, monkeypatch):
-    monkeypatch.delenv('TL_LOCAL_MODEL_URL', raising=False)
+def test_local_restart(tmp_path):
     with session(tmp_path) as client:
         assert client.get('/local/v1/threads', headers={'Authorization': ''}).status_code == 401
         assert client.get('/').status_code == 200
@@ -60,8 +68,6 @@ def test_local_speakers(tmp_path, monkeypatch):
 
 
 def test_model_choice_survives_restart_and_can_be_disabled(tmp_path, monkeypatch):
-    for var in ('TL_LOCAL_MODEL', 'TL_LOCAL_MODEL_URL', 'TL_LOCAL_MODEL_KEY'):
-        monkeypatch.delenv(var, raising=False)
     def listing(self, url, **kwargs):
         assert url == 'http://127.0.0.1:11434/v1/models'
         return httpx.Response(200, json={'data': [{'id': 'test-model'}]}, request=httpx.Request('GET', url))
@@ -90,10 +96,8 @@ def test_library_reopen(tmp_path):
         assert not client.get('/local/v1/files').json()
 
 
-def test_portable_backup_and_restore(tmp_path, monkeypatch):
+def test_portable_backup_and_restore(tmp_path):
     from local_runtime.backup import snapshot
-    import pytest
-    monkeypatch.delenv('TL_LOCAL_MODEL', raising=False)
     root = tmp_path / 'original'
     with session(root) as client:
         url = thread(client)
@@ -111,3 +115,42 @@ def test_portable_backup_and_restore(tmp_path, monkeypatch):
         assert [r['text'] for r in client.get(url).json()] == ['Remember this']
         assert client.get('/local/v1/tasks').json()[0]['text'] == 'Verify backup'
         assert client.get('/local/v1/files/' + key).content == b'contents'
+
+
+def test_offline_model_handoff(tmp_path, monkeypatch):
+    """Opt in with TL_TEST_LOCAL_MODEL naming an installed loopback model."""
+    from local_runtime.backup import snapshot
+
+    model = os.environ.get('TL_TEST_LOCAL_MODEL')
+    if not model:
+        pytest.skip('Set TL_TEST_LOCAL_MODEL to exercise real local inference')
+    monkeypatch.setenv('TL_LOCAL_MODEL_URL', os.getenv('TL_TEST_LOCAL_MODEL_URL', 'http://127.0.0.1:11434/v1'))
+    root = tmp_path / 'Local profile 日本語'
+    message = {'text': 'Say hello in one word.', 'client_id': 'offline-1'}
+    with session(root) as client:
+        assert model in client.get('/local/v1/models').json()
+        assert client.post('/local/v1/model', json={'model': model}).is_success
+        path = thread(client)
+        receipt = client.post(path, json=message).json()
+        assert receipt['provider_status'] == 'ok'
+        assert receipt['replies'][0]['text'].strip()
+        task = client.post('/local/v1/tasks', json={'text': 'Check restore'}).json()
+        file_id = client.post('/local/v1/files', params={'name': 'Olá.txt'}, content=b'offline').json()['id']
+    with session(root) as client:
+        assert client.get('/local/v1/status').json()['model'] == model
+        assert client.post(path, json=message).json() == receipt
+        assert client.post(path, json={'text': 'Say goodbye in one word.'}).json()['provider_status'] == 'ok'
+        history = client.get(path).json()
+        assert len(history) == 4
+
+    backup = tmp_path / 'Portable copy.sqlite'
+    target = tmp_path / 'Fresh profile'
+    snapshot(root / 'desktop.db', backup)
+    snapshot(backup, target / 'desktop.db')
+    # A different installation may not have the original inference endpoint.
+    monkeypatch.setenv('TL_LOCAL_MODEL_URL', 'http://127.0.0.1:1/v1')
+    with session(target) as client:
+        assert client.get('/local/v1/status').json()['model'] is None
+        assert client.get(path).json() == history
+        assert client.get('/local/v1/tasks').json()[0]['id'] == task['id']
+        assert client.get('/local/v1/files/' + file_id).content == b'offline'

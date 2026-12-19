@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 import threading
 import time
 import unittest
@@ -47,6 +48,64 @@ class WorkspaceTests(unittest.TestCase):
         box=[]; worker=threading.Thread(target=lambda:box.append(cmd.run())); worker.start(); time.sleep(.1); cmd.cancel(); worker.join(3)
         self.assertFalse(worker.is_alive()); self.assertTrue(box[0].cancelled)
         grant.cleanup(tree)
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "WNOWAIT"), "POSIX supervisor")
+    def test_owner_crash_stops_processes_and_preserves_edits(self):
+        import fcntl
+        tasks = Path(self.tmp.name) / "tasks"
+        child = """
+import fcntl, time, sys
+f = open(sys.argv[1], 'w')
+fcntl.flock(f, fcntl.LOCK_EX)
+f.write('unsaved')
+f.flush()
+time.sleep(30)
+"""
+        owner = """
+from workspace import Project
+import sys
+grant = Project.open(sys.argv[1]).grant_execution(sys.argv[2])
+tree = grant.create_worktree('crash-task')
+cmd = [sys.executable, '-c', sys.argv[3]]
+grant.start_preview(tree, cmd + ['preview'])
+grant.run(tree, cmd + ['command']).run()
+"""
+        with subprocess.Popen([sys.executable, "-c", owner, str(self.root), str(tasks), child],
+                              cwd=Path(__file__).parent) as proc:
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    files = list(tasks.glob("task-*/checkout/[pc]*"))
+                    if len(files) == 2 and all(f.read_text() == 'unsaved' for f in files):
+                        break
+                    time.sleep(.025)
+                else:
+                    self.fail("processes did not start")
+            finally:
+                proc.kill()
+        for path in files:
+            with path.open() as handle:
+                deadline = time.monotonic() + 3
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail("orphaned workspace process")
+                        time.sleep(.025)
+        grant = self.project.grant_execution(tasks)
+        tree = grant.resume_worktree(files[0].parent)
+        self.assertIn('unsaved', grant.diff(tree))
+        with self.assertRaises(WorkspaceError):
+            grant.cleanup(tree)
+        with self.assertRaises(WorkspaceError):
+            grant.run(tree, ["no-such-tool-tubelight"]).run()
+        fake = tasks / "task-fake" / "checkout"
+        fake.mkdir(parents=True)
+        with self.assertRaises(WorkspaceError):
+            grant.resume_worktree(fake)
+        grant.cleanup(tree, discard_changes=True)
+
     def test_dirty_source_refuses_grant(self):
         (self.root/"hello.txt").write_text("local edit")
         with self.assertRaises(WorkspaceError): self.project.grant_execution(Path(self.tmp.name)/"tasks")
