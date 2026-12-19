@@ -83,7 +83,8 @@ def main():
         source(fixture["SEED"])
 
         bootstrap = (HERE / "bootstrap.sql").read_text()
-        for name, path in [("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql")]:
+        for name, path in [("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql"),
+                           ("004.sql", ROOT / "supabase/migrations/0009_pending_dispatch.sql")]:
             bootstrap = bootstrap.replace(r"\ir " + name, path.read_text())
         owner = fixture["OWNERS"][0]
         target(f"\\setenv TL_OWNER {owner}\n\\setenv TL_RECORDS_PASSWORD fixture\n"

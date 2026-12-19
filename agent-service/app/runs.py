@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
-from . import automations, brief, computers, db, followups, graph, knowledge, learn, llm, mem, memory, mind, phone, sandbox
+from . import automations, brief, computers, db, files, followups, graph, knowledge, learn, llm, mem, memory, mind, phone, sandbox
 
 log = logging.getLogger(__name__)
 tasks: dict[str, asyncio.Task] = {}
@@ -61,6 +61,31 @@ async def _knowledge(owner_id: str, members: list[dict]) -> dict[str, list[str]]
     return out
 
 
+async def quoted(thread_id: str, reply_to: str | None) -> str:
+    """What the teammate sees when the user swipes to reply: the quoted message ahead of the text."""
+    if not reply_to:
+        return ""
+    q = await db.one("messages", {"id": f"eq.{reply_to}", "thread_id": f"eq.{thread_id}"})
+    if not q:
+        return ""
+    who = "their own earlier message" if q["sender_type"] == "user" else "a teammate's message"
+    if q.get("teammate_id"):
+        tm = await db.one("teammates", {"id": f"eq.{q['teammate_id']}"})
+        who = f"{tm['name']}'s message" if tm else who
+    snippet = " ".join(q["text"].split())[:400]
+    return f'[Replying to {who}: "{snippet}"]\n'
+
+
+async def dispatch(message: dict, teammate_id: str | None) -> None:
+    """Prepare before claiming. Concurrent recovery and delivery share one claim."""
+    owner, thread, key = message["owner_id"], message["thread_id"], message["id"]
+    meta = message.get("meta") or {}
+    prompt = await quoted(thread, message.get("reply_to")) + message["text"]
+    prompt += await files.describe(owner, meta.get("attachments", []))
+    await launch(key, owner, thread, prompt, mentions=message.get("mentions"),
+                 apps=meta.get("apps", []), teammate_id=teammate_id, message_id=key, claim=True)
+
+
 async def _resumable(run: dict[str, Any]) -> bool:
     """A chat request cut off by a restart in the last 15 minutes, stopped while a teammate was thinking or reading:
     safe to go on from its last checkpoint. Never one stopped inside an action (it could happen twice)."""
@@ -83,14 +108,23 @@ async def sweep_orphans() -> None:
     stopped (two of Ivy's replies died in deploys, 2026-10-29); the rest are closed out."""
     for run in await db.select("runs", {"status": "eq.running"}):
         try:
-            if await _resumable(run):
+            if run.get("dispatch_pending"):
+                started = datetime.fromisoformat(run["started_at"])
+                if run["trigger"] == "message" and datetime.now(UTC) - started <= timedelta(minutes=15):
+                    message = await db.one("messages", {"id": f"eq.{run['id']}", "run_id": f"eq.{run['id']}",
+                        "owner_id": f"eq.{run['owner_id']}", "thread_id": f"eq.{run['thread_id']}",
+                        "sender_type": "eq.user"})
+                    if message:
+                        await dispatch(message, run["teammate_id"])
+                        continue
+            elif await _resumable(run):
                 log.info("resuming run %s after a restart", run["id"])
                 _spawn(run["id"], _execute(run["id"], run["owner_id"], run["thread_id"], run["trigger"], None))
                 continue
         except Exception:
             log.exception("could not check run %s for resuming", run["id"])
         await _finish(run["id"], run["owner_id"], run["thread_id"], "error", "Interrupted by a server restart.",
-                      teammate_id=run["teammate_id"])
+                      teammate_id=run["teammate_id"], pending_only=bool(run.get("dispatch_pending")))
 
 
 async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None, apps: list[str] | None = None,
@@ -121,9 +155,8 @@ async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str]
 async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None,
                  apps: list[str] | None = None, lead: str | None = None, trigger: str = "message",
                  teammate_id: str | None = None, event_type: str | None = None, sender: str | None = None,
-                 message_id: str | None = None, only_apps: list[str] | None = None) -> None:
+                 message_id: str | None = None, only_apps: list[str] | None = None, claim: bool = False) -> None:
     """Launch a run row already committed by an atomic database operation."""
-    await db.activity(owner_id, "run_start", trigger, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id)
     # A named teammate (a DM, an event, a schedule) answers; in a group, the floor plan decides (floor.py): tags are
     # evidence there, not orders ("everyone roast @dev" is for the whole group).
     queue = [teammate_id] if teammate_id else []
@@ -136,7 +169,13 @@ async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, menti
                                    **({"only_apps": list(only_apps)} if only_apps is not None else {})}
     state = {"messages": [HumanMessage(text, name=sender, **kw) if sender else HumanMessage(text, **kw)],
              "queue": queue, "active": None, "handoffs": 0, "plan": {}, "pending": [], "decisions": {}}
+    if claim and not await db.update("runs", {
+        "id": f"eq.{run_id}", "owner_id": f"eq.{owner_id}", "thread_id": f"eq.{thread_id}",
+        "status": "eq.running", "dispatch_pending": "eq.true",
+    }, {"dispatch_pending": False}):
+        return
     _spawn(run_id, _execute(run_id, owner_id, thread_id, trigger, state, event_type))
+    await db.activity(owner_id, "run_start", trigger, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id)
 
 
 async def resume(run: dict[str, Any], decision: dict[str, Any]) -> None:
@@ -161,8 +200,15 @@ def _spawn(run_id: str, coro) -> None:
 
 
 async def _finish(run_id: str, owner_id: str, thread_id: str, status: str, error: str | None = None,
-                  teammate_id: str | None = None) -> None:
-    await db.update("runs", {"id": f"eq.{run_id}"}, {"status": status, "error": error, "ended_at": db.now()})
+                  teammate_id: str | None = None, *, pending_only: bool = False) -> None:
+    match = {"id": f"eq.{run_id}"}
+    values = {"status": status, "error": error, "ended_at": db.now()}
+    if pending_only:
+        # Recovery may have lost the claim during prompt preparation.
+        match.update(status="eq.running", dispatch_pending="eq.true")
+        values["dispatch_pending"] = False
+    if not await db.update("runs", match, values) and pending_only:
+        return
     await db.activity(owner_id, "run_end", status, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id,
                       status="error" if status == "error" else "ok", output={"error": error} if error else None)
     await db.broadcast(thread_id, "status", {"run_id": run_id, "teammate_id": teammate_id, "state": "idle"})

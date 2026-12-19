@@ -1,13 +1,6 @@
 name: Desktop preview
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'desktop/**'
-      - 'agent-service/local_runtime/**'
-      - 'agent-service/tubelight_storage/**'
-      - 'agent-service/tubelight_orbit/**'
-      - '.github/workflows/desktop.yml'
 permissions:
   contents: read
 concurrency:

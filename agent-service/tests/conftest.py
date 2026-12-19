@@ -69,7 +69,7 @@ class FakeDB:
         return dict(row)
 
     async def rpc(self, function: str, args: dict) -> dict:
-        if function != "create_message_run":
+        if function != "enqueue_message_run":
             raise AssertionError(f"Unexpected RPC: {function}")
         keys = {"owner_id": args["p_owner_id"], "thread_id": args["p_thread_id"],
                 "client_id": args["p_client_id"]}
@@ -84,7 +84,7 @@ class FakeDB:
         if created:
             run = await self.insert("runs", {"id": message["id"], "owner_id": args["p_owner_id"],
                 "thread_id": args["p_thread_id"], "teammate_id": args["p_teammate_id"],
-                "trigger": "message", "status": "running"})
+                "trigger": "message", "status": "running", "dispatch_pending": True})
         stored = next(r for r in self.tables["messages"] if r["id"] == message["id"])
         stored["run_id"] = run["id"]
         message["run_id"] = run["id"]

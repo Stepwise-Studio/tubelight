@@ -139,7 +139,7 @@ A phone action older than three minutes is never executed automatically. After t
 
 Android offers server selection on the signed-out screen. It checks `GET /v1/instance` over HTTPS without credentials before accepting an installation. Publish a stable `TL_INSTANCE_ID` and the matching public Supabase `TL_PUBLISHABLE_KEY` for this transition. Unknown API versions and unsupported sign-in providers stop setup. Changing servers reloads the app. Selected installations use separate session and offline storage keys. Built-in settings retain the existing session.
 
-Apply migration 0008 before deploying keyed sends. The service calls `create_message_run` to commit the message and its initial run together. Only the insert winner dispatches the graph. A retry with a different payload returns 409. A committed run still needs recovery if the worker exits before dispatch.
+Apply migrations 0008 and 0009 before deploying keyed sends. The service calls `enqueue_message_run` to commit the message, run and pending dispatch flag together. A retry with a different payload returns 409. Startup recovery can claim an unstarted request up to 15 minutes old. The conditional update admits one dispatcher and rejects cancelled runs. After the claim, only safe checkpoints can resume. A crash between claim and graph startup can still require manual retry. Never automatically replay an uncertain external action. Before rolling back the service, drain pending dispatches with the new worker and keep the additive schema.
 
 ## Generated client
 

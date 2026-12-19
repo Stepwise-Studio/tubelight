@@ -1,5 +1,7 @@
 # Release readiness
 
+Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table below tracks historical phase IDs. Distribution is the final step. The current priority is durable backend dispatch, database integrity and authentication.
+
 Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
 
 ## Changes since the baseline
@@ -23,7 +25,7 @@ The seven phases have different sizes. One has met the exit checks listed in the
 
 | Phase | Evidence so far | Remaining acceptance work |
 | --- | --- | --- |
-| 0 · Reliability | Database outage and recovery, concurrent approvals, duplicate sends, competing workers, synthetic restore. Migration 0008 adds atomic message and run creation for keyed sends. | Verify crash recovery between committing a run and dispatching it. Complete approval-to-job transactions and resource baselines. |
+| 0 · Reliability | Database outage and recovery, concurrent approvals, duplicate sends, competing workers, synthetic restore. Migration 0008 adds atomic message and run creation for keyed sends. | Migration 0009 adds startup recovery before the dispatch claim. A crash after claim and before the first checkpoint still requires explicit retry. Complete approval-to-job transactions and resource baselines. |
 | 1 · API | Workspace, thread history, approvals, receipts, attachments, discovery and scoped mobile storage. | Two signed-in servers on the same Android build, physical network interruption, incompatible-version handling on device and remaining direct Supabase calls. Reconnect event ordering passed in the client tests. |
 | 2 · Desktop | Linux shell, local SQLite, managed files, backup and model selection. | Signed packages, agent feature parity and clean-machine upgrades. All three preview builds passed on 39be4f0. A Linux runtime test exercised loopback Qwen 2.5 0.5B, restart and restore. Packaged offline use still needs verification on each OS. |
 | 3 · Self-host | Docker Compose, private PostgREST socket, PostgreSQL, private files and OAuth introspection. | Keycloak TLS introspection and independent revocation passed with two sessions. A disposable migration verified 26 rows in 16 tables and two attachments. Android PKCE login, recovery, production import and independent setup remain. |

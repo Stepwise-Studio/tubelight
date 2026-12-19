@@ -1,6 +1,6 @@
 # Tubelight engineering roadmap
 
-Proposed migration plan. Everything below describes acceptance criteria for future releases unless explicitly identified as existing behavior. No migration or production change is implied by this document.
+Active engineering plan. Everything below describes acceptance criteria for future releases unless explicitly identified as existing behavior. No migration or production change is implied by this document.
 
 ## What counts as a successful handoff
 
@@ -17,6 +17,21 @@ Preserve existing conversations, approvals, memory provenance, attachments, auto
 - Separate the user interface, the always-on service and optional device execution. Closing a window must have predictable consequences for schedules. Device control stays off until explicitly paired and granted.
 
 ## Delivery order
+
+Work through these priorities in order. The numbered phases below are stable reference IDs for issues and historical test reports. Their numeric order no longer determines what ships next.
+
+1. **Core backend, database and authentication.** Verify durable command dispatch, recovery after interruption, ownership boundaries, login, session revocation, recovery and database migration.
+2. **Agent runtime.** Exercise direct and group conversations, tool approvals, memory and automations through restart, retry and cancellation.
+3. **Model access.** Check eligibility, credential storage, budgets, explicit fallback and behavior when no model is available.
+4. **Independent modules.** Validate Vault, secrets, browser and computer control alongside the other module contracts below. Prove each package works outside Tubelight.
+5. **Agent development environments.** Connect isolated workspaces, tools, previews, cancellation and reviewed changes to the agent workflow.
+6. **Android and desktop functionality.** Complete shared-server companion flows and standalone desktop features using the same core contracts.
+7. **End-to-end quality.** Exercise real devices and local installations, profile latency and resource use, and review accessibility and visual details. Resolve data loss, duplicate actions and major UX failures before release work.
+8. **Distribution.** Only after the preceding gates pass, build, sign and validate installers, updates and rollback on Windows, macOS, Linux and Android.
+
+Test each change as it lands. Keep the desktop packaging workflow manual during core work. Routine PRs run Linux core checks. Existing preview artifacts are evidence for individual checks only.
+
+## Acceptance criteria by original phase ID
 
 Each phase ends with a working vertical slice. Ship each change behind a reversible switch where behavior differs. Use a dedicated integration branch, focused PRs and a release tag per tested milestone. Keep the current main branch unchanged during exploration.
 
@@ -50,7 +65,7 @@ Depends on the phase 1 contract. Prototype the storage and packaging boundary du
 1. Prototype a React desktop shell using Tauri and the shared TypeScript SDK. Package the Python runtime and required assets as an application-managed local process. Use app-private IPC or an authenticated loopback transport with an ephemeral endpoint. The desktop owns process startup, crash recovery, upgrades and shutdown. Keep the standalone endpoint private to this device. Only a separate shared server supports pairing.
 2. Use embedded SQLite and a managed local file directory for the standalone profile. Start with a persistence spike covering durable graph resume, memory time ranges, text and vector retrieval, task claims and schema upgrades. Measure exact vector scoring on realistic personal corpora before adding an extension. Isolate SQL dialects behind narrow repository interfaces. Test ranking parity and latency against PostgreSQL. If a required capability fails, resolve that gap before committing to a second storage implementation.
 3. Ship a complete local slice covering first-run identity, chat, approvals, memory, Orbit and Vault. Store provider credentials in the OS credential store. Allow model-independent browsing and file access without a model. Explain what leaves the device for hosted inference. Offer an explicit background setting for reminders and scheduled work, and reconcile missed runs on wake without replaying stale actions.
-4. Build and sign native packages for Windows, macOS and Linux. Test paths with spaces, non-ASCII user names, file permissions, updates, uninstall with retained data and restore. Compare Tauri against an alternative shell if WebView differences, accessibility, runtime size or installer complexity block parity. Measure startup and idle cost with the Python process included.
+4. At delivery step 8, build and sign native packages for Windows, macOS and Linux. Test paths with spaces, non-ASCII user names, file permissions, updates, uninstall with retained data and restore. Compare Tauri against an alternative shell if WebView differences, accessibility, runtime size or installer complexity block parity. Measure startup and idle cost with the Python process included.
 5. Ship Android as a shared-server companion. Defer the standalone feasibility study. Test a local database, native scheduling, a limited tool loop and optional remote inference on physical devices under process death, battery restrictions, sleep and network loss. Publish a capability matrix and a go/no-go decision. Do not promise always-on behavior or embed a full desktop runtime before measuring it.
 
 Exit when all three desktop platforms pass the handoff journey with hosted infrastructure absent. Test a second time with networking disabled and a configured local model. Retain the prior installer and pre-upgrade data snapshot. Restore them together if migration fails.
@@ -61,7 +76,7 @@ Depends on phases 0–1. Develop in parallel with desktop once both profiles sha
 
 1. Provide an owner bootstrap flow, revocable device sessions, recovery codes and an established authentication implementation. Preserve owner IDs when importing accounts. Replace dependencies on Supabase auth triggers and ownership defaults with explicit ownership checks and isolation tests. Require reauthentication where credentials cannot be transferred.
 2. Move [database access](../agent-service/app/db.py) to PostgreSQL repositories, and replace storage calls in [files.py](../agent-service/app/files.py) with a shared blob interface used by Vault and attachments. Default to a mounted data directory. Generate independent signing and encryption keys during setup. Include key recovery in the backup procedure.
-3. Publish pinned images and a Compose bundle with the service, PostgreSQL/pgvector, durable volumes, migration jobs and readiness checks. Keep browser, sandbox and connector services optional. Provide guided LAN pairing with authenticated transport and documented remote access over a user-managed private network or HTTPS endpoint. Avoid requiring public inbound access for the basic flow.
+3. Prepare pinned images and a Compose bundle with the service, PostgreSQL/pgvector, durable volumes, migration jobs and readiness checks. Keep browser, sandbox and connector services optional. Provide guided LAN pairing with authenticated transport and documented remote access over a user-managed private network or HTTPS endpoint. Avoid requiring public inbound access for the basic flow.
 4. Add an offline export/import tool for legacy Supabase and standalone installations. Dry-run compatibility and free-space checks, quiesce writes, take a consistent snapshot, import into an empty target, verify the manifest and switch one client first. Keep the old installation read-only. Never run both schedulers during cutover. Initially support explicit migration between profiles, with no implicit bidirectional merge.
 5. Define Android push modes. Provide foreground updates without a cloud account. Offer an opt-in relay or owner-managed compatible build for background delivery. Explain limitations when push is disabled. Never distribute publisher service credentials to self-hosters.
 
