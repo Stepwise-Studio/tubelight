@@ -87,11 +87,17 @@ export function useThread(threadId: string, ownerId: string | undefined) {
   const [ghosts, setGhosts] = useState<Record<string, Ghost>>({})
   const oldest = useRef<string | null>(null)
 
+  // Events arriving after the snapshot starts win over its older rows.
+  const pending = useRef<{ rows: Map<string, Message | null>; approvals: Map<string, Approval | null> } | null>(null)
   const load = useCallback(async () => {
+    const changes = { rows: new Map<string, Message | null>(), approvals: new Map<string, Approval | null>() }
+    pending.current = changes
     const [m, a] = await Promise.all([
       messagePage(threadId).catch(() => null),
       readApprovals(threadId),
     ])
+    if (pending.current !== changes) return
+    pending.current = null
     if (!m || a.error) {
       // Offline with a saved copy on screen: keep showing it, like WhatsApp.
       setMessages((prev) => { if (!prev.length) setError('Unable to load this chat. Check your connection and try again.'); return prev })
@@ -99,11 +105,20 @@ export function useThread(threadId: string, ownerId: string | undefined) {
       return
     }
     setError(null)
-    const rows = m.messages
+    const rows = m.messages.filter(row => !changes.rows.has(row.id))
+    for (const row of changes.rows.values()) if (row) rows.push(row)
+    if (changes.rows.size) rows.sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at) || y.id.localeCompare(x.id))
+    const savedStreams = new Set(rows.map(row => row.meta?.stream_id))
+    setGhosts(g => Object.fromEntries(Object.entries(g).filter(([id]) => !savedStreams.has(id))))
     setMessages((prev) => [...prev.filter((x) => x.local && !rows.some((r) => r.id === x.id || r.client_id === x.id)), ...rows])
     oldest.current = m.next_cursor
     setHasMore(!!m.next_cursor)
-    setApprovals(Object.fromEntries((a.data as Approval[]).map((x) => [x.id, x])))
+    const byId = new Map((a.data as Approval[]).map(x => [x.id, x]))
+    for (const [id, row] of changes.approvals) {
+      if (row) byId.set(id, row)
+      else byId.delete(id)
+    }
+    setApprovals(Object.fromEntries(byId))
     setLoading(false)
   }, [threadId])
 
@@ -126,6 +141,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
 
   // Insert or replace a DB row; swap out the optimistic twin and the ghost it came from.
   const upsert = useCallback((row: Message) => {
+    pending.current?.rows.set(row.id, row)
     setMessages((prev) => {
       if (prev.some((p) => p.id === row.id)) return prev.map((p) => (p.id === row.id ? row : p))
       if (row.sender_type === 'user') {
@@ -151,12 +167,15 @@ export function useThread(threadId: string, ownerId: string | undefined) {
         : [...waiting.filter((w) => !saved.some((p) => p.client_id === w.id)), ...prev.filter((p) => !waiting.some((w) => w.id === p.id)), ...saved]))
       if (saved.length) setLoading(false)
     })
-    const stop = outbox.onOutbox(({ localId, sent, failed }) => setMessages((prev) => {
-      if (sent && (sent.owner_id !== ownerId || sent.thread_id !== threadId)) return prev
-      if (failed) return prev.map((p) => (p.id === localId ? { ...p, local: 'failed' } : p))
-      const rest = prev.filter((p) => p.id !== localId)
-      return sent && !rest.some((p) => p.id === sent.id) ? [sent, ...rest] : rest
-    }))
+    const stop = outbox.onOutbox(({ localId, sent, failed }) => {
+      if (sent && (sent.owner_id !== ownerId || sent.thread_id !== threadId)) return
+      if (sent) pending.current?.rows.set(sent.id, sent)
+      setMessages((prev) => {
+        if (failed) return prev.map((p) => (p.id === localId ? { ...p, local: 'failed' } : p))
+        const rest = prev.filter((p) => p.id !== localId)
+        return sent && !rest.some((p) => p.id === sent.id) ? [sent, ...rest] : rest
+      })
+    })
     return () => { off = true; stop() }
   }, [threadId, cacheKey, ownerId])
   useEffect(() => {
@@ -180,6 +199,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
       const { data } = await supabase.auth.getSession()
       if (cancelled) return
       if (data.session) await supabase.realtime.setAuth(data.session.access_token)
+      if (cancelled) return
       leave = joinThread(threadId, {
         status: (s) => {
           if (s.state === 'idle') {
@@ -197,15 +217,31 @@ export function useThread(threadId: string, ownerId: string | undefined) {
           return { ...g, [d.stream_id]: { ...g[d.stream_id], done: true } }
         }),
         message: (e) => {
+          if (e.eventType === 'DELETE') pending.current?.rows.set((e.old as Message).id, null)
           if (e.eventType === 'DELETE') setMessages((l) => l.filter((x) => x.id !== (e.old as Message).id))
           else upsert(e.new as Message)
         },
-        approval: (e) => { if (e.eventType !== 'DELETE') { const a = e.new as Approval; setApprovals((m) => ({ ...m, [a.id]: a })) } },
+        approval: (e) => {
+          const row = (e.eventType === 'DELETE' ? e.old : e.new) as Approval
+          pending.current?.approvals.set(row.id, e.eventType === 'DELETE' ? null : row)
+          setApprovals(m => {
+            if (e.eventType !== 'DELETE') return { ...m, [row.id]: row }
+            const { [row.id]: _, ...rest } = m
+            return rest
+          })
+        },
         // Rows can land between the first load and the join (or during a dropped socket): reload on every join.
-        joined: () => { load(); outbox.flush() },
+        joined: () => {
+          // A missed idle/discard event cannot be replayed. New deltas carry full text.
+          setGhosts({})
+          setStatuses({})
+          load()
+          outbox.flush()
+        },
       })
     })()
     return () => {
+      pending.current = null
       cancelled = true
       leave?.()
     }
@@ -215,6 +251,7 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     await syncNotifications().catch(() => {}) // "what did Kishore send me?" needs the phone's latest
     try {
       const res = await outbox.send({ local, mentions })
+      pending.current?.rows.set(res.message.id, res.message)
       setMessages((prev) => {
         const withoutLocal = prev.filter((p) => p.id !== local.id)
         return withoutLocal.some((p) => p.id === res.message.id) ? withoutLocal : [res.message, ...withoutLocal]

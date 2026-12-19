@@ -5,7 +5,7 @@ Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New 
 ## Changes since the baseline
 
 - [OAuth introspection](../agent-service/app/identity.py) is an optional backend validation path for an existing identity provider with explicit subject-to-owner mappings. Supabase remains the default. This does not provision an identity provider or replace Android login, recovery or the database ownership model.
-- Android partitions queues and caches by the configured service URL, Supabase URL and owner. Old unscoped keys are preserved without replay. The next step is to persist the installation UUID from discovery during pairing, including detection of a new installation at the same URL.
+- Android partitions queues and caches by the configured service URL, Supabase URL and owner. Old unscoped keys are preserved without replay. Selected servers also pin the installation UUID. On cold start the client verifies discovery before sending a session. The service checks the pin on each API request. Interrupted chat snapshots preserve newer events in the client tests.
 
 ## Identity and infrastructure
 
@@ -25,10 +25,20 @@ The seven phases have different sizes. One has met the exit checks listed in the
 | --- | --- | --- |
 | 0 · Reliability | Database outage and recovery, concurrent approvals, duplicate sends, competing workers, synthetic restore. Migration 0008 adds atomic message and run creation for keyed sends. | Verify crash recovery between committing a run and dispatching it. Complete approval-to-job transactions and resource baselines. |
 | 1 · API | Workspace, thread history, approvals, receipts, attachments, discovery and scoped mobile storage. | Two independent signed-in servers on one Android build, interrupted stream catch-up, complete SDK and remaining direct Supabase calls. |
-| 2 · Desktop | Linux shell, local SQLite, managed files, backup and model selection. | Windows and macOS builds, signed packages, offline inference, agent feature parity and clean-machine upgrades. |
-| 3 · Self-host | Docker Compose, private PostgREST socket, PostgreSQL, private files and OAuth introspection. | Real Keycloak login, device session revocation and recovery, populated migration, independent setup test. |
-| 4 · Modules | Storage interface and separate workspace library. | Extract remaining capabilities with versioned contracts and verify a second consumer. |
-| 5 · Models | Explicit provider fallback and model checks with fake transports. | End-to-end local and opted-in cloud tests, usage accounting and budget enforcement across processes. |
-| 6 · Workspaces | Synthetic Git tests for bounded execution, cancellation, previews, receipts and patch export. | Integrate UI, isolate tools and network, recover on crash and test each supported platform. |
+| 2 · Desktop | Linux shell, local SQLite, managed files, backup and model selection. | Signed packages, agent feature parity and clean-machine upgrades. All three preview builds passed on 39be4f0. A Linux runtime test exercised loopback Qwen 2.5 0.5B, restart and restore. Packaged offline use still needs verification on each OS. |
+| 3 · Self-host | Docker Compose, private PostgREST socket, PostgreSQL, private files and OAuth introspection. | Keycloak TLS introspection and independent revocation passed with two sessions. Android PKCE login, account recovery, populated migration and independent setup remain. |
+| 4 · Modules | Storage v1 wheel used by hosted blobs and local files. Separate workspace library. | Extract remaining capabilities with versioned contracts and verify independent consumers. |
+| 5 · Models | Fallback tests, loopback inference and shared PostgreSQL provider reservations. | Opted-in hosted tests and reconciliation of estimated token reservations with billed usage. |
+| 6 · Workspaces | Synthetic Git tests for bounded execution, cancellation, previews, receipts and patch export. | Linux crash recovery and offline Bubblewrap previews passed. Integrate the UI, bridge isolated previews and verify other supported platforms. |
 
 Standalone desktop stays on one device. Only shared servers support pairing. Android is a companion for this release.
+
+## Repeat the Linux integration tests
+
+With the service virtual environment, Docker, pg_virtualenv, uv and a locally installed model, run the following from the repository root.
+
+```sh
+TL_TEST_LOCAL_MODEL=qwen2.5:0.5b agent-service/scripts/check_release.sh
+```
+
+The default inference endpoint is http://127.0.0.1:11434/v1. Override it with TL_TEST_LOCAL_MODEL_URL for another loopback port. The script provisions disposable databases for pgvector and shared budgets, installs the SQLite checkpoint dependencies in a temporary directory and removes its fixtures on exit. Build the browser image for browser coverage. Check the pytest skip report before counting a release gate as passed. Run the [Keycloak check](../deploy/portable/README.md) separately.

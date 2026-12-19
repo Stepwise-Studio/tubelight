@@ -108,10 +108,16 @@ def approval_step(root, thread, value):
     from langgraph.graph import END, START, StateGraph
     from langgraph.types import interrupt
 
-    def approve(state):
-        return {**state, "approved": interrupt(state["request"])}
+    from typing import TypedDict
 
-    graph = StateGraph(dict)
+    class ApprovalState(TypedDict, total=False):
+        request: str
+        approved: bool
+
+    def approve(state):
+        return {"approved": interrupt(state["request"])}
+
+    graph = StateGraph(ApprovalState)
     graph.add_node("approve", approve)
     graph.add_edge(START, "approve")
     graph.add_edge("approve", END)

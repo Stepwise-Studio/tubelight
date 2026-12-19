@@ -26,14 +26,32 @@ class Project:
         if path.is_symlink() or not path.is_file(): raise WorkspaceError("file is missing or is a symlink")
         if path.stat().st_size > max_bytes: raise WorkspaceError("file exceeds read limit")
         return path.read_text(encoding="utf-8", errors="replace")
-    def grant_execution(self, worktree_parent=None) -> "ExecutionGrant":
+    def environment(self) -> dict:
+        """Inspect filenames only. No imports, package managers or project hooks."""
+        markers = {
+            "node": ("package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock"),
+            "python": ("pyproject.toml", "requirements.txt", "uv.lock", "poetry.lock"),
+            "rust": ("Cargo.toml", "Cargo.lock"),
+            "go": ("go.mod", "go.sum"),
+            "jvm": ("build.gradle", "build.gradle.kts", "pom.xml", "gradlew"),
+            "devcontainer": (".devcontainer.json", ".devcontainer/devcontainer.json"),
+        }
+        found = {}
+        for kind, names in markers.items():
+            for name in names:
+                path = self.root / name
+                if not path.parent.is_symlink() and not path.is_symlink() and path.is_file():
+                    found.setdefault(kind, []).append(name)
+        return found
+
+    def grant_execution(self, worktree_parent=None, *, isolated=False) -> "ExecutionGrant":
         if _git(self.root, "rev-parse", "--is-inside-work-tree", check=False) != "true":
             raise WorkspaceError("execution requires a Git project")
         if _git(self.root, "status", "--porcelain", check=False):
             raise WorkspaceError("source checkout has uncommitted changes; preserve them before granting execution")
         base = Path(worktree_parent).resolve() if worktree_parent else Path(tempfile.mkdtemp(prefix="workspace-tasks-"))
         base.mkdir(parents=True, exist_ok=True)
-        return ExecutionGrant(self, base)
+        return ExecutionGrant(self, base, isolated=isolated)
 
 @dataclass
 class CommandResult:
@@ -58,7 +76,7 @@ class Command:
         if self._proc and self._proc.poll() is None: _terminate(self._proc)
     def run(self) -> CommandResult:
         if self._cancel.is_set(): return CommandResult(self.argv, None, "", "", cancelled=True)
-        try: proc = _spawn(self.argv, self.cwd, subprocess.PIPE)
+        try: proc = (self.grant._launch if self.grant else _spawn)(self.argv, self.cwd, subprocess.PIPE)
         except OSError as exc: raise WorkspaceError(f"could not start command: {exc}") from exc
         self._proc=proc; out=bytearray(); err=bytearray(); overflow=Event()
         def drain(stream: BinaryIO, dest: bytearray):
@@ -84,7 +102,26 @@ class Command:
         return CommandResult(self.argv,proc.returncode,out.decode(errors="replace"),err.decode(errors="replace"),timed_out,self._cancel.is_set(),overflow.is_set(),receipt)
 
 class ExecutionGrant:
-    def __init__(self, project: Project, parent: Path): self.project,self.parent,self._worktrees,self._previews,self.receipts=project,parent,set(),set(),[]
+    def __init__(self, project: Project, parent: Path, *, isolated=False):
+        self.isolated = isolated
+        self.project,self.parent,self._worktrees,self._previews,self.receipts=project,parent,set(),set(),[]
+    def _launch(self, argv, cwd, stderr):
+        if not self.isolated:
+            return _spawn(argv, cwd, stderr)
+        if sys.platform != "linux" or not Path("/usr/bin/bwrap").is_file():
+            raise WorkspaceError("offline execution requires Linux and bubblewrap")
+        if cwd.resolve(strict=True) != cwd or cwd not in self._worktrees:
+            raise WorkspaceError("worktree changed before launch")
+        # No host home, credentials, network, Docker socket or inherited environment.
+        args = ["/usr/bin/bwrap", "--die-with-parent", "--unshare-all", "--cap-drop", "ALL",
+                "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+                "--ro-bind", "/usr", "/usr", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+        for path in ("/bin", "/lib", "/lib64"):
+            if Path(path).exists():
+                args.extend(["--ro-bind", path, path])
+        args.extend(["--bind", str(cwd), "/work", "--chdir", "/work", "--", *argv])
+        return _spawn(args, cwd, stderr)
+
     def resume_worktree(self, worktree) -> Path:
         """Explicitly re-grant a retained checkout under the same task directory."""
         path = Path(worktree).resolve(strict=True)
@@ -155,7 +192,7 @@ class ExecutionGrant:
     def __enter__(self): return self
     def __exit__(self,*exc): self.close()
     def _receipt(self,kind,cwd,argv,returncode,timed_out,cancelled):
-        item={"at":datetime.now(timezone.utc).isoformat(),"kind":kind,"cwd":str(cwd),"argv":list(argv),
+        item={"execution": "offline" if self.isolated else "host", "at":datetime.now(timezone.utc).isoformat(),"kind":kind,"cwd":str(cwd),"argv":list(argv),
               "returncode":returncode,"timed_out":timed_out,"cancelled":cancelled}
         self.receipts.append(item); return dict(item)
     def export_receipts(self,destination):
@@ -170,7 +207,7 @@ class Preview:
         self.grant,self.cwd,self.argv,self.limit=grant,cwd,tuple(argv),limit
         self.proc=None; self.output=bytearray(); self.truncated=False
     def start(self):
-        try: self.proc=_spawn(self.argv, self.cwd, subprocess.STDOUT)
+        try: self.proc=self.grant._launch(self.argv, self.cwd, subprocess.STDOUT)
         except OSError as exc: raise WorkspaceError(f"could not start preview: {exc}") from exc
         def drain():
             while True:

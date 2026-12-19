@@ -23,3 +23,27 @@ The default profile has no model key. Set OPENROUTER_API_KEY explicitly before u
 ## Stopping
 
 Run `docker compose down` to stop the services and retain volumes. Never use volume deletion as an upgrade procedure. Importing existing hosted data, turnkey owner provisioning, mobile OAuth login and resumable realtime delivery remain release gates.
+
+## Test Keycloak session revocation
+
+From the repository root, with OpenSSL, Docker Compose v2 and the agent-service
+Python environment installed, run
+
+```sh
+agent-service/.venv/bin/python deploy/portable/keycloak_check.py
+```
+
+The check creates a separate Compose project with temporary PostgreSQL storage,
+a TLS certificate and a Keycloak realm. It signs the same fixture owner in twice,
+loads the workspace with both tokens, logs out one session and requires an immediate
+401 for that token while the other session still works. It removes the project and
+its volumes on exit. Docker may retain downloaded images and build cache.
+
+The realm permits direct password grants only to automate the disposable test.
+Do not import this realm into a deployment. Production device sign-in still needs
+a public client using authorization code with PKCE. This check covers the server
+introspection path, not Android sign-in or account recovery.
+
+For a custom Keycloak realm, ensure the subject and audience protocol mappers
+include their claims in introspection. The fixture explicitly adds both to the
+default `tubelight` client scope. An active token without `sub` is rejected.

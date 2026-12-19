@@ -1,8 +1,6 @@
 """Immutable per-file bytes beside SQLite. Portable snapshots embed their bytes."""
-import hashlib
-import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tubelight_storage import object_path, publish, read_verified
 from uuid import UUID
 
 INLINE = "CREATE TABLE files(id TEXT PRIMARY KEY, name TEXT NOT NULL, content BLOB NOT NULL)"
@@ -15,46 +13,15 @@ class FileStore:
     def path(self, key: str) -> Path:
         if str(UUID(key)) != key:
             raise ValueError("Invalid Vault file ID")
-        path = self.root / key
-        if self.root.is_symlink() or path.is_symlink():
-            raise ValueError("Unexpected link in Vault storage")
-        return path
+        return object_path(self.root, key)
 
     def read(self, key, size, digest):
-        path = self.path(key)
-        if path.stat().st_size != size:
-            raise ValueError("Vault file size mismatch")
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError("Vault file checksum mismatch")
-        return data
+        return read_verified(self.path(key), size, digest)
 
     def publish(self, key, data):
         path = self.path(key)
         self.root.mkdir(mode=0o700, exist_ok=True)
-        digest = hashlib.sha256(data).hexdigest()
-        # A prior interrupted migration may already have published these bytes.
-        if path.exists():
-            self.read(key, len(data), digest)
-            return digest
-        with NamedTemporaryFile(dir=self.root, delete=False) as tmp:
-            try:
-                tmp.write(data)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-                tmp.close()
-                os.link(tmp.name, path)
-            finally:
-                Path(tmp.name).unlink(missing_ok=True)
-        if os.name == "posix":
-            # Persist both the object entry and the newly created Vault directory.
-            for directory in (self.root, self.root.parent):
-                fd = os.open(directory, os.O_RDONLY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-        return digest
+        return publish(path, data, replay=True)
 
     def migrate(self, db):
         # Keep the original table until every file is durable and verified. DDL
