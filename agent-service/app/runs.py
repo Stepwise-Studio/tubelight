@@ -113,7 +113,17 @@ async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str]
                                                     "thread_id": f"eq.{thread_id}"}):
             return initial_run_id
         raise
-    await db.activity(owner_id, "run_start", trigger, run_id=run["id"], thread_id=thread_id, teammate_id=teammate_id)
+    await launch(run["id"], owner_id, thread_id, text, mentions=mentions, apps=apps, lead=lead, trigger=trigger,
+                 teammate_id=teammate_id, event_type=event_type, sender=sender, message_id=message_id, only_apps=only_apps)
+    return run["id"]
+
+
+async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None,
+                 apps: list[str] | None = None, lead: str | None = None, trigger: str = "message",
+                 teammate_id: str | None = None, event_type: str | None = None, sender: str | None = None,
+                 message_id: str | None = None, only_apps: list[str] | None = None) -> None:
+    """Launch a run row already committed by an atomic database operation."""
+    await db.activity(owner_id, "run_start", trigger, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id)
     # A named teammate (a DM, an event, a schedule) answers; in a group, the floor plan decides (floor.py): tags are
     # evidence there, not orders ("everyone roast @dev" is for the whole group).
     queue = [teammate_id] if teammate_id else []
@@ -126,8 +136,7 @@ async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str]
                                    **({"only_apps": list(only_apps)} if only_apps is not None else {})}
     state = {"messages": [HumanMessage(text, name=sender, **kw) if sender else HumanMessage(text, **kw)],
              "queue": queue, "active": None, "handoffs": 0, "plan": {}, "pending": [], "decisions": {}}
-    _spawn(run["id"], _execute(run["id"], owner_id, thread_id, trigger, state, event_type))
-    return run["id"]
+    _spawn(run_id, _execute(run_id, owner_id, thread_id, trigger, state, event_type))
 
 
 async def resume(run: dict[str, Any], decision: dict[str, Any]) -> None:

@@ -21,6 +21,11 @@ select not exists(select from tubelight.migrations where version=2) as needs_pai
 \ir 002.sql
 insert into tubelight.migrations(version) values(2);
 \endif
+select not exists(select from tubelight.migrations where version=3) as needs_atomic_messages \gset
+\if :needs_atomic_messages
+\ir 003.sql
+insert into tubelight.migrations(version) values(3);
+\endif
 select exists(select from public.profiles where id=:'owner') as known_owner \gset
 \if :known_owner
 commit;

@@ -117,7 +117,10 @@ teammates/*.md     default teammate templates (served at GET /templates)
 
 Model ids are `<provider>:<model>` (`openrouter`, `groq`, `gemini`, `mistral`; all through their
 OpenAI-compatible endpoints). A bare id is an OpenRouter id. Each call falls back through `LLM_FALLBACKS`
-(LangChain `with_fallbacks`) on 429s, 5xx, timeouts and provider errors, skipping providers without a key.
+(LangChain `with_fallbacks`) on 429s, 5xx, timeouts and provider errors, skipping providers without a key and
+models that are not known free. With `LLM_FALLBACKS` empty, only the selected model is used.
+Cloudflare Workers AI can consume account neurons, so it is only added when explicitly named in `LLM_FALLBACKS`
+(or selected as the primary model).
 
 `DEFAULT_MODEL=openrouter:nvidia/nemotron-3-super-120b-a12b:free` was verified to stream and call tools
 correctly through LangChain and this graph. OpenRouter's free tier allows 50 free-model requests per day;

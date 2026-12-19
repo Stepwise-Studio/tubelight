@@ -1,6 +1,6 @@
-import { supabase } from '@/lib/supabase'
+import { selected, supabase } from '@/lib/supabase'
 
-export const BASE = process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787'
+export const BASE = selected?.origin ?? process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787'
 
 /** For native players that fetch by URL themselves (voice replies). */
 export async function authHeaders(): Promise<Record<string, string>> {

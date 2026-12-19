@@ -134,3 +134,9 @@ The health endpoint keeps `ok` for process liveness. Check `db` for durable stor
 The health endpoint also reports `activity_degraded`, `broadcast_degraded` and `memory_degraded`. Each flag means that this process recorded at least three failures for that subsystem over the previous minute. They reset on restart. A false flag does not prove the provider is reachable.
 
 A phone action older than three minutes is never executed automatically. After the first history snapshot, the Android client reports newly observed expired actions once. Scrolling into older history is silent.
+
+## Server discovery and keyed writes
+
+Android offers server selection on the signed-out screen. It checks `GET /v1/instance` over HTTPS without credentials before accepting an installation. Publish a stable `TL_INSTANCE_ID` and the matching public Supabase `TL_PUBLISHABLE_KEY` for this transition. Unknown API versions and unsupported sign-in providers stop setup. Changing servers reloads the app. Selected installations use separate session and offline storage keys. Built-in settings retain the existing session.
+
+Apply migration 0008 before deploying keyed sends. The service calls `create_message_run` to commit the message and its initial run together. Only the insert winner dispatches the graph. A retry with a different payload returns 409. A committed run still needs recovery if the worker exits before dispatch.

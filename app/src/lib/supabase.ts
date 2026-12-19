@@ -3,12 +3,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { createClient } from '@supabase/supabase-js'
 import { AppState, Platform } from 'react-native'
 
+import { selected } from './server'
+export { selected }
 export const supabase = createClient(
-  process.env.EXPO_PUBLIC_SUPABASE_URL!,
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
+  selected?.authUrl ?? process.env.EXPO_PUBLIC_SUPABASE_URL!,
+  selected?.publicKey ?? process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY!,
   {
     auth: {
       storage: AsyncStorage,
+      ...(selected ? { storageKey: 'tl.session.' + encodeURIComponent(selected.origin + '/' + selected.id + '/' + selected.authUrl) } : {}),
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,

@@ -8,14 +8,14 @@ import { Copy01Icon, RefreshIcon, ViewIcon, ViewOffIcon } from '@hugeicons/core-
 
 import { FormSection } from '@/components/form-bits'
 import { ScreenHeader } from '@/components/screen-header'
-import { ApiError, api } from '@/lib/api'
+import { ApiError, api, BASE as AGENT_URL } from '@/lib/api'
 import { randomHex } from '@/lib/catalog'
 import { supabase } from '@/lib/supabase'
 import type { Profile } from '@/lib/types'
 import { useTheme } from '@/theme'
 import { Button, Chip, Divider, ListRow, Skeleton, Surface, Text, confirm, haptic, toast } from '@/ui'
 
-const AGENT_URL = process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787'
+
 
 export default function AdvancedScreen() {
   const insets = useSafeAreaInsets()

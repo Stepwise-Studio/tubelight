@@ -93,3 +93,36 @@ async def test_concurrent_token_reservations_fall_back_before_network(calls, mon
     await asyncio.gather(*(chain.ainvoke("x" * 8000) for _ in range(6)))
     assert calls.count("api.groq.com") == 2
     assert calls.count("api.mistral.ai") == 4
+
+
+def test_cloudflare_is_only_a_fallback_when_explicitly_configured(monkeypatch):
+    monkeypatch.setattr(llm, "key", lambda provider: "fake")
+    monkeypatch.setattr(llm.config, "env", lambda name: "" if name == "LLM_FALLBACKS" else "")
+    assert "cloudflare:@cf/openai/gpt-oss-120b" not in llm.fallbacks()
+    monkeypatch.setattr(llm.config, "env", lambda name: "cloudflare:@cf/openai/gpt-oss-120b"
+                        if name == "LLM_FALLBACKS" else "")
+    assert llm.fallbacks() == ["cloudflare:@cf/openai/gpt-oss-120b"]
+
+
+def test_paid_and_unkeyed_models_are_ineligible(monkeypatch):
+    monkeypatch.setattr(llm, "key", lambda provider: "fake" if provider == "openrouter" else "")
+    monkeypatch.setattr(llm, "_models", (0, []))
+    assert llm.eligible("openrouter:vendor/model:free")
+    assert not llm.eligible("openrouter:vendor/model")
+    assert not llm.eligible("groq:openai/gpt-oss-120b")
+
+
+def test_invalid_budget_and_nonpositive_cost_cannot_bypass_guard(monkeypatch):
+    monkeypatch.setenv("LLM_RPM_GROQ", "-1")
+    monkeypatch.setenv("LLM_TPM_GROQ", "invalid")
+    assert not llm._reserve("groq", "model", 0)
+    assert not llm._reserve("groq", "model", -1)
+
+
+def test_empty_fallback_setting_never_routes_to_another_provider(monkeypatch):
+    monkeypatch.setenv("LLM_FALLBACKS", "")
+    monkeypatch.setattr(llm, "key", lambda provider: "fixture")
+    assert llm.fallbacks() == []
+    monkeypatch.setattr(llm, "key", lambda provider: "")
+    with pytest.raises(ValueError, match="No eligible model"):
+        llm.chat_model("groq:primary")

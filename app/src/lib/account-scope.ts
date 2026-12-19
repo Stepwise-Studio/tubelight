@@ -1,10 +1,10 @@
-import { supabase } from './supabase'
+import { selected, supabase } from './supabase'
 
 // The hosted client currently identifies an installation by the configured API
 // and auth origin. Include both so even a shared login service cannot mix queues.
 export function accountKey(owner: string, kind: string) {
-  return 'tl.v2.' + JSON.stringify([process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787',
-    process.env.EXPO_PUBLIC_SUPABASE_URL, owner, kind])
+  return 'tl.v2.' + JSON.stringify([selected?.origin ?? process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787',
+    selected?.authUrl ?? process.env.EXPO_PUBLIC_SUPABASE_URL, owner, kind, ...(selected ? [selected.id] : [])])
 }
 
 export type Account = { owner: string }

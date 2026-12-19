@@ -90,6 +90,13 @@ async def insert(table: str, row: dict[str, Any]) -> dict[str, Any]:
     return r.json()[0]
 
 
+async def rpc(function: str, args: dict[str, Any]) -> Any:
+    """Call a PostgREST database function and return its JSON result."""
+    r = await client().post(f"/rpc/{function}" if config.env("TL_RECORD_SOCKET") else f"/rest/v1/rpc/{function}", json=args)
+    _check(r)
+    return r.json()
+
+
 async def update(table: str, match: dict[str, str], values: dict[str, Any]) -> list[dict[str, Any]]:
     r = await client().patch(
         _records(table), params=match, json=values, headers={"Prefer": "return=representation"}

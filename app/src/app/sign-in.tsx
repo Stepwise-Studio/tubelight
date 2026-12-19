@@ -1,20 +1,36 @@
 // Sign in: Google only. Everything (chats, teammates, memory, to-dos, vault) belongs to the account, so the same
 // Google account on any phone brings it all back.
 import { useState } from 'react'
-import { View } from 'react-native'
+import { Platform, ScrollView, View } from 'react-native'
 import Animated, { FadeIn } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Path } from 'react-native-svg'
 
 import { google } from '@/lib/auth'
 import { motion, useTheme } from '@/theme'
-import { Logo, Press, Rise, Text, haptic } from '@/ui'
+import { Logo, Press, Rise, Text, TextField, haptic } from '@/ui'
+
+import { discover, type Server } from '@/lib/server-discovery'
+import { selected, selectServer } from '@/lib/server'
 
 export default function SignIn() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const [notice, setNotice] = useState<string | null>(null)
   const [googling, setGoogling] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [address, setAddress] = useState(selected?.origin ?? '')
+  const [candidate, setCandidate] = useState<Server | null>(null)
+  const [busy, setBusy] = useState(false)
+  const changeServer = async (reset = false) => {
+    setBusy(true)
+    setNotice(null)
+    try {
+      if (reset || candidate) await selectServer(reset ? null : candidate)
+      else setCandidate(await discover(address))
+    } catch (e) { setNotice((e as Error).message) }
+    finally { setBusy(false) }
+  }
   const withGoogle = async () => {
     haptic.tap()
     setGoogling(true)
@@ -29,9 +45,28 @@ export default function SignIn() {
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: c.canvas, justifyContent: 'center', paddingHorizontal: 24, paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ backgroundColor: c.canvas }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', paddingHorizontal: 24, paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 }}>
       <View style={{ width: '100%', maxWidth: 400, alignSelf: 'center' }}>
         <View style={{ marginBottom: 40 }}><Logo flicker scale={1.25} /></View>
+        {editing ? (
+          <View style={{ gap: 16 }}>
+            <Text variant="title" accessibilityRole="header">Connect to a server</Text>
+            <TextField label="Server address" placeholder="https://your-server.example" value={address}
+              autoCapitalize="none" autoCorrect={false} keyboardType="url" editable={!busy}
+              onChangeText={(value) => { setAddress(value); setCandidate(null); setNotice(null) }} />
+            {candidate && <Text variant="body" color="ink2">Only continue if you trust {candidate.origin}. You’ll sign in through {candidate.authUrl}.</Text>}
+            <Press radius={16} disabled={busy} onPress={() => changeServer()}
+              style={{ height: 52, alignItems: 'center', justifyContent: 'center', backgroundColor: c.panel }}>
+              <Text variant="bodyMedium">{busy ? 'Connecting…' : candidate ? 'Use this server' : 'Check server'}</Text>
+            </Press>
+            {selected && <Press disabled={busy} onPress={() => changeServer(true)} style={{ paddingVertical: 12 }}>
+              <Text variant="bodyMedium">Use default server</Text>
+            </Press>}
+            <Press disabled={busy} onPress={() => { setEditing(false); setNotice(null); setCandidate(null) }} style={{ paddingVertical: 12 }}>
+              <Text variant="body" color="ink2">Cancel</Text>
+            </Press>
+          </View>
+        ) : <>
         <Rise index={0}>
           <Text variant="title" accessibilityRole="header">Sign in</Text>
         </Rise>
@@ -43,13 +78,18 @@ export default function SignIn() {
           <GoogleMark />
           <Text variant="bodyMedium">{googling ? 'Opening Google…' : 'Continue with Google'}</Text>
         </Press>
+        {Platform.OS !== 'web' && <Press disabled={googling} onPress={() => { setEditing(true); setNotice(null) }}
+          style={{ minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
+          <Text variant="body" color="ink2">{selected ? 'Change server · ' + selected.origin : 'Use another server'}</Text>
+        </Press>}
+        </>}
         {notice && (
           <Animated.View entering={FadeIn.duration(motion.duration.fast)} style={{ marginTop: 14 }}>
             <Text variant="caption" color="ink2" accessibilityLiveRegion="polite">{notice}</Text>
           </Animated.View>
         )}
       </View>
-    </View>
+    </ScrollView>
   )
 }
 

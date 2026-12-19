@@ -18,16 +18,7 @@ async def sends(env, monkeypatch):
         spawned.append(run_id)
         coro.close()
 
-    async def unique_insert(table, row):
-        if table == "messages" and row.get("client_id"):
-            if fdb.rows(table, **{k: row[k] for k in ("owner_id", "thread_id", "client_id")}):
-                raise db.DBError("duplicate client_id")
-        if table == "runs" and row.get("id") and fdb.rows(table, id=row["id"]):
-            raise db.DBError("duplicate run")
-        return await fdb.insert(table, row)
-
     monkeypatch.setattr(runs, "_spawn", spawn)
-    monkeypatch.setattr(db, "insert", unique_insert)
     return fdb, spawned
 
 
@@ -55,40 +46,29 @@ async def test_unkeyed_sends_still_repeat(api, sends):
 
 async def test_concurrent_replays(api, sends, monkeypatch):
     fdb, spawned = sends
-    insert = db.insert
-    barriers = {t: asyncio.Barrier(2) for t in ("messages", "runs")}
+    rpc = db.rpc
+    barrier = asyncio.Barrier(2)
 
-    async def race(table, row):
-        if table in barriers:
-            await asyncio.wait_for(barriers[table].wait(), timeout=3)
-        return await insert(table, row)
+    async def race(name, args):
+        await asyncio.wait_for(barrier.wait(), timeout=3)
+        return await rpc(name, args)
 
-    monkeypatch.setattr(db, "insert", race)
+    monkeypatch.setattr(db, "rpc", race)
     a, b = await asyncio.gather(api.post(URL, json=BODY), api.post(URL, json=BODY))
     assert a.status_code == b.status_code == 200
     assert a.json() == b.json()
     assert len(fdb.rows("messages")) == len(fdb.rows("runs")) == len(spawned) == 1
 
 
-@pytest.mark.parametrize("failure", ["before_run", "before_link"])
-async def test_partial_send_recovery(api, sends, monkeypatch, failure):
+async def test_atomic_failure_leaves_no_partial_message_or_run(api, sends, monkeypatch):
     fdb, spawned = sends
-    insert = db.insert
-
-    async def fail_insert(table, row):
-        if table == "runs":
-            raise db.DBError("run insert failed")
-        return await insert(table, row)
-
-    async def fail_update(table, match, values):
-        raise db.DBError("message link failed")
-
-    with monkeypatch.context() as patch:
-        if failure == "before_run":
-            patch.setattr(db, "insert", fail_insert)
-        else:
-            patch.setattr(db, "update", fail_update)
-        assert (await api.post(URL, json=BODY)).status_code == 502
+    rpc = db.rpc
+    async def fail(*args):
+        raise db.DBError("transaction failed")
+    monkeypatch.setattr(db, "rpc", fail)
+    assert (await api.post(URL, json=BODY)).status_code == 502
+    assert not fdb.rows("messages") and not fdb.rows("runs") and not spawned
+    monkeypatch.setattr(db, "rpc", rpc)
     replay = await api.post(URL, json=BODY)
     assert replay.status_code == 200
     assert len(fdb.rows("messages")) == len(fdb.rows("runs")) == len(spawned) == 1

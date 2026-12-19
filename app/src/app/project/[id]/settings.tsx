@@ -15,7 +15,7 @@ import { MemoryList } from '@/components/memory-list'
 import { AutomationRows } from '@/components/automation-rows'
 import { RepoPicker, repoStatusLine, useRepoKnowledge } from '@/components/repo-picker'
 import { ScreenHeader } from '@/components/screen-header'
-import { api } from '@/lib/api'
+import { api, BASE as AGENT_URL } from '@/lib/api'
 import { COLORS } from '@/lib/catalog'
 import { useAutomations } from '@/lib/automations'
 import { supabase } from '@/lib/supabase'
@@ -27,7 +27,7 @@ import {
   TeammateAvatar, Text, TextField, Toggle, confirm, haptic, toast, type IconSvgElement,
 } from '@/ui'
 
-const AGENT_URL = process.env.EXPO_PUBLIC_AGENT_URL ?? 'http://localhost:8787'
+
 
 const TYPES: { value: string; label: string; icon: IconSvgElement }[] = [
   { value: 'error', label: 'Error', icon: AlertCircleIcon },

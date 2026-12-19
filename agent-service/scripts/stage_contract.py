@@ -44,6 +44,8 @@ async def exercise(base):
             responses = await asyncio.gather(*(client.post(url + "/messages", json=body) for _ in range(10)))
             assert all(r.status_code == 200 for r in responses), [r.text[:200] for r in responses]
             assert len(launched) == 1 and {r.json()["run_id"] for r in responses} == set(launched)
+            conflict = await client.post(url + "/messages", json={**body, "text": "changed"})
+            assert conflict.status_code == 409 and len(launched) == 1
             first = (await client.get(url + "/messages", params={"limit": 1})).json()
             second = (await client.get(url + "/messages", params={"cursor": first["next_cursor"]})).json()
             assert first["messages"][0]["text"] == "retry"
@@ -78,7 +80,8 @@ def main():
         sql = [BOOT, *(p.read_text() for p in sorted((ROOT / "supabase/migrations").glob("*.sql")))]
         sql += [f"insert into auth.users values ('{owner}','fixture@example.invalid','{{}}');" for owner in OWNERS]
         sql += [SEED.split("insert into mem_entities")[0],
-                "create role fixture nologin bypassrls; grant select,insert,update on all tables in schema public to fixture;"]
+                "create role fixture nologin bypassrls; grant select,insert,update on all tables in schema public to fixture;",
+                "grant execute on function public.create_message_run(uuid,text,text,text,text,uuid[],uuid,jsonb,uuid) to fixture;"]
         docker("exec", "-i", pg, "psql", "-Xq", "-U", "postgres", "-v", "ON_ERROR_STOP=1", data="\n".join(sql).encode())
         rest = start("-p", "127.0.0.1::3000", "-e", "PGRST_DB_URI=postgres://postgres:fixture@db/postgres",
                      "-e", "PGRST_DB_ANON_ROLE=fixture", "postgrest/postgrest:v12.2.12")

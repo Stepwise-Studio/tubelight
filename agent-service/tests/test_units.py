@@ -216,7 +216,7 @@ def test_paid_openrouter_models_are_refused():
         pass
 
 
-def test_paid_plan_workers_models_are_skipped_not_fatal(monkeypatch):
+def test_paid_plan_workers_models_require_an_authorized_fallback(monkeypatch):
     from app import config, llm
 
     monkeypatch.setattr(llm, "_cf_paid", {"@cf/zai-org/glm-5.3"})
@@ -224,7 +224,12 @@ def test_paid_plan_workers_models_are_skipped_not_fatal(monkeypatch):
     monkeypatch.setattr(llm, "fallbacks", lambda: [])
     assert not llm.is_free("cloudflare:@cf/zai-org/glm-5.3")
     assert llm.is_free("cloudflare:@cf/openai/gpt-oss-120b")
-    model = llm.chat_model("cloudflare:@cf/zai-org/glm-5.3")  # a teammate still set to it keeps working
+    import pytest
+    with pytest.raises(ValueError, match="No eligible model"):
+        llm.chat_model("cloudflare:@cf/zai-org/glm-5.3")
+    monkeypatch.setattr(llm, "key", lambda provider: "fixture")
+    monkeypatch.setattr(llm, "fallbacks", lambda: [config.DEFAULT_MODEL])
+    model = llm.chat_model("cloudflare:@cf/zai-org/glm-5.3")
     assert model.model_name == "openai/gpt-oss-120b"
 
 

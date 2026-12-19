@@ -293,6 +293,28 @@ async def post_message(thread_id: str, body: MessageIn, user: User = Depends(cur
         payload = json.dumps(body.model_dump(), sort_keys=True, separators=(",", ":")).encode()
         identity = {"client_id": body.client_id, "request_hash": hashlib.sha256(payload).hexdigest()}
         message = await db.one("messages", key)
+        if not message:
+            meta = {"attachments": body.attachments} if body.attachments else {}
+            apps = await _mentioned_apps(user["id"], body.apps)
+            if apps:
+                meta["apps"] = apps
+            if body.voice_task:
+                meta["voice_task"] = True
+            receipt = await db.rpc("create_message_run", {
+                "p_owner_id": user["id"], "p_thread_id": thread_id, "p_client_id": body.client_id,
+                "p_request_hash": identity["request_hash"], "p_text": body.text,
+                "p_mentions": body.mentions, "p_reply_to": body.reply_to, "p_meta": meta,
+                "p_teammate_id": thread.get("teammate_id"),
+            })
+            message, run_id = receipt["message"], receipt["run_id"]
+            if receipt.get("conflict") or message.get("request_hash") != identity["request_hash"]:
+                raise HTTPException(409, "This message ID was already used for a different request.")
+            if receipt["created"]:
+                prompt = await _quoted(thread_id, body.reply_to) + body.text + await files.describe(user["id"], body.attachments)
+                await runs.launch(run_id, user["id"], thread_id, prompt, mentions=body.mentions,
+                                  apps=message.get("meta", {}).get("apps", []), teammate_id=thread.get("teammate_id"),
+                                  message_id=message["id"])
+            return {"message": message, "run_id": run_id}
     if not message:
         meta = {"attachments": body.attachments} if body.attachments else {}
         apps = await _mentioned_apps(user["id"], body.apps)

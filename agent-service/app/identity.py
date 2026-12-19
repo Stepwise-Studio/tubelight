@@ -58,11 +58,17 @@ async def close() -> None:
 def discovery() -> dict:
     instance = config.env("TL_INSTANCE_ID")
     settings = provider()
+    public_auth = {"mode": "supabase"}
+    public_key = config.env("TL_PUBLISHABLE_KEY")
+    if public_key and not settings:
+        if not public_key.startswith("sb_publishable_") or public_key == config.SUPABASE_SERVICE_ROLE_KEY:
+            raise ValueError("Use a Supabase publishable key for discovery")
+        public_auth.update(url=config.SUPABASE_URL, public_key=public_key)
     return {
         "instance_id": str(UUID(instance)) if instance else None,
         "api_versions": [1],
         "auth": {"mode": "introspection", "issuer": settings.issuer, "audience": settings.audience}
-                if settings else {"mode": "supabase"},
+                if settings else public_auth,
     }
 
 

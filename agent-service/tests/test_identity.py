@@ -60,3 +60,14 @@ async def test_provider_outage_never_falls_back(configured, monkeypatch):
         with pytest.raises(HTTPException) as error:
             await auth.current_user("Bearer fixture")
         assert error.value.status_code == 503
+
+
+def test_discovery_publishable_key_is_explicit(monkeypatch):
+    monkeypatch.setenv("TL_AUTH", "supabase")
+    monkeypatch.delenv("TL_PUBLISHABLE_KEY", raising=False)
+    assert identity.discovery()["auth"] == {"mode": "supabase"}
+    monkeypatch.setenv("TL_PUBLISHABLE_KEY", "sb_secret_fixture")
+    with pytest.raises(ValueError):
+        identity.discovery()
+    monkeypatch.setenv("TL_PUBLISHABLE_KEY", "sb_publishable_fixture")
+    assert identity.discovery()["auth"]["public_key"] == "sb_publishable_fixture"
