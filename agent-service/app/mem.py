@@ -429,6 +429,9 @@ def _model():
     for good, while a rate limit just means trying again on a later tick."""
     # gpt-oss thinks before it answers: at its default effort the thinking used the whole reply budget and no JSON came
     extra = {"reasoning_effort": "low", "max_tokens": 4096} if "gpt-oss" in config.MEM_MODEL else {}
+    operation = "memory" if llm.parse(config.MEM_MODEL)[0] == "azure" else "json"
+    if not llm.eligible(config.MEM_MODEL, operation):
+        raise ValueError("No eligible model for memory extraction")
     return llm._one(config.MEM_MODEL, retries=1).bind(response_format={"type": "json_object"}, temperature=0,  # same input, same memory
                                                       **extra)
 

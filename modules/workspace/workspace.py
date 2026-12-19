@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, RLock
 from typing import BinaryIO, Sequence
 from datetime import datetime, timezone
 import json
@@ -73,12 +73,33 @@ class Command:
         self._cancel, self._proc = Event(), None
     def cancel(self):
         self._cancel.set()
-        if self._proc and self._proc.poll() is None: _terminate(self._proc)
+        proc = self._proc
+        if proc and proc.poll() is None: _terminate(proc)
     def run(self) -> CommandResult:
         if self._cancel.is_set(): return CommandResult(self.argv, None, "", "", cancelled=True)
-        try: proc = (self.grant._launch if self.grant else _spawn)(self.argv, self.cwd, subprocess.PIPE)
+        if self.grant is None:
+            return self._execute()
+        with self.grant._lock:
+            if self.grant._closed:
+                raise WorkspaceError("execution grant closed")
+            if self in self.grant._active:
+                raise WorkspaceError("command already running")
+            self.grant._active.add(self)
+        try:
+            return self._execute()
+        finally:
+            with self.grant._lock:
+                self.grant._active.discard(self)
+
+    def _execute(self):
+        try:
+            if self.grant:
+                with self.grant._lock:
+                    self._proc = proc = self.grant._launch(self.argv, self.cwd, subprocess.PIPE)
+            else:
+                self._proc = proc = _spawn(self.argv, self.cwd, subprocess.PIPE)
         except OSError as exc: raise WorkspaceError(f"could not start command: {exc}") from exc
-        self._proc=proc; out=bytearray(); err=bytearray(); overflow=Event()
+        out=bytearray(); err=bytearray(); overflow=Event()
         def drain(stream: BinaryIO, dest: bytearray):
             while True:
                 chunk=stream.read(8192)
@@ -104,8 +125,17 @@ class Command:
 class ExecutionGrant:
     def __init__(self, project: Project, parent: Path, *, isolated=False):
         self.isolated = isolated
+        self._closed = False
+        self._lock = RLock()
+        self._active = set()
         self.project,self.parent,self._worktrees,self._previews,self.receipts=project,parent,set(),set(),[]
     def _launch(self, argv, cwd, stderr):
+        with self._lock:
+            if self._closed:
+                raise WorkspaceError("execution grant closed")
+            return self._spawn_checked(argv, cwd, stderr)
+
+    def _spawn_checked(self, argv, cwd, stderr):
         if not self.isolated:
             return _spawn(argv, cwd, stderr)
         if sys.platform != "linux" or not Path("/usr/bin/bwrap").is_file():
@@ -147,7 +177,11 @@ class ExecutionGrant:
     def start_preview(self, worktree, argv: Sequence[str], *, output_limit=200_000) -> "Preview":
         cwd=Path(worktree).resolve(strict=True)
         if cwd not in self._worktrees: raise WorkspaceError("previews are restricted to granted worktrees")
-        preview=Preview(self,cwd,argv,output_limit); preview.start(); self._previews.add(preview); return preview
+        with self._lock:
+            preview = Preview(self, cwd, argv, output_limit)
+            preview.start()
+            self._previews.add(preview)
+            return preview
     def run(self, worktree, argv: Sequence[str], *, timeout=120, output_limit=1_000_000) -> Command:
         cwd=Path(worktree).resolve(strict=True)
         if cwd not in self._worktrees: raise WorkspaceError("commands are restricted to worktrees created by this grant")
@@ -170,9 +204,12 @@ class ExecutionGrant:
             if sum(map(len,chunks))>max_bytes: raise WorkspaceError("diff exceeds export limit")
         if sum(map(len,chunks))>max_bytes: raise WorkspaceError("diff exceeds export limit")
         return b"".join(chunks).decode("utf-8",errors="replace")
-    def export_diff(self, worktree, destination) -> Path:
+    def export_diff(self, worktree, destination, *, reviewed=None) -> Path:
+        patch = self.diff(worktree)
+        if reviewed is not None and patch != reviewed:
+            raise WorkspaceError("changes since review; inspect the updated diff before export")
         dest=Path(destination).expanduser().resolve(); dest.parent.mkdir(parents=True,exist_ok=True)
-        dest.write_text(self.diff(worktree),encoding="utf-8"); return dest
+        dest.write_text(patch,encoding="utf-8"); return dest
     def cleanup(self, worktree, *, discard_changes=False):
         path=Path(worktree).resolve()
         if path not in self._worktrees: raise WorkspaceError("unknown worktree")
@@ -186,7 +223,13 @@ class ExecutionGrant:
         self._worktrees.remove(path)
 
     def close(self):
-        for preview in tuple(self._previews):
+        with self._lock:
+            self._closed = True
+            commands = tuple(self._active)
+            previews = tuple(self._previews)
+        for command in commands:
+            command.cancel()
+        for preview in previews:
             preview.stop()
         # A normal shutdown must never discard work or delete branches.
     def __enter__(self): return self

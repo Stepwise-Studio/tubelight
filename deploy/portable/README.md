@@ -47,3 +47,9 @@ introspection path, not Android sign-in or account recovery.
 For a custom Keycloak realm, ensure the subject and audience protocol mappers
 include their claims in introspection. The fixture explicitly adds both to the
 default `tubelight` client scope. An active token without `sub` is rejected.
+
+## Populated migration rehearsal
+
+Run `python3 deploy/portable/migration_check.py` from the repository root with Docker available. The check creates disposable source and destination databases, imports synthetic rows inside a transaction, replays bootstrap, compares full rows, and transfers owner-scoped files between separate directories with digest verification. The destination must have no hosted auth, storage or realtime schemas.
+
+This fixture uses a fixed table list and synthetic bytes. It does not accept user backups or connection strings. A production migration still needs a quiesced export, capacity checks, complete object inventory, identity mapping, rollback verification and an independent operator.

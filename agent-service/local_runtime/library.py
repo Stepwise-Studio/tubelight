@@ -4,6 +4,8 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from tubelight_orbit import Tasks
+
 from .file_store import FileStore
 
 LIMIT = 16 * 1024 * 1024
@@ -20,29 +22,29 @@ class State(BaseModel):
 def register(router: APIRouter, connect, path):
     store = FileStore(path)
     with connect() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)")
+        Tasks(db).migrate()
         store.migrate(db)
 
     @router.get("/tasks")
     def tasks():
         with connect() as db:
-            return [dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY done,rowid DESC")]
+            return Tasks(db).list()
 
     @router.post("/tasks")
     def create_task(body: Task):
-        text = body.text.strip()
-        if not text:
-            raise HTTPException(422, "Enter a task")
-        key = str(uuid4())
         with connect() as db:
-            db.execute("INSERT INTO tasks(id,text) VALUES (?,?)", (key, text))
-        return {"id": key}
+            try:
+                return {"id": Tasks(db).add(body.text)}
+            except ValueError as exc:
+                raise HTTPException(422, "Enter a task") from exc
 
     @router.patch("/tasks/{key}")
     def change_task(key: str, body: State):
         with connect() as db:
-            if not db.execute("UPDATE tasks SET done=? WHERE id=?", (body.done, key)).rowcount:
-                raise HTTPException(404, "Unknown task")
+            try:
+                Tasks(db).set_done(key, body.done)
+            except KeyError as exc:
+                raise HTTPException(404, "Unknown task") from exc
         return {"id": key, "done": body.done}
 
     @router.get("/files")

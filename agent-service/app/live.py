@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from . import brief, config, connectors, db, graph, mem, memory, mind
+from . import brief, config, connectors, db, graph, llm, mem, memory, mind
 
 VOICE = "Despina"  # every voice mode speaks with her (the user's pick, 2026-10-27: smooth and natural)
 # Every prebuilt Live voice a computer's hotkey may ask for instead (runner config "voice").
@@ -216,6 +216,10 @@ def dictation_setup() -> dict[str, Any]:
 
 async def mint(session_setup: dict) -> str:
     """A single-use token: 1 minute to connect, 30 minutes of talking, the setup locked in."""
+    name = session_setup.get("model", "")
+    operation = "voice" if "generationConfig" in session_setup else "dictation"
+    if not name.startswith("models/") or not llm.eligible("gemini:" + name[7:], operation):
+        raise ValueError("No eligible Gemini model for " + operation)
     now = datetime.datetime.now(datetime.UTC)
     iso = lambda d: d.isoformat().replace("+00:00", "Z")  # noqa: E731
     body = {"uses": 1, "expireTime": iso(now + datetime.timedelta(minutes=30)),
