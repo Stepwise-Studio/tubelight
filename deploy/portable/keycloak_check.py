@@ -75,7 +75,7 @@ def submit(client, kc, page, fields):
     return client.post(kc + action.removeprefix("https://keycloak:8443"), data=fields)
 
 
-def mobile_login(client, kc, api, password, *, code=None, replay=None, project=None):
+def mobile_login(client, kc, api, password, *, code=None, replay=None, project=None, pairings=None):
     """Test the browser redirect and public token exchange against a real realm."""
     info = client.get(api + "/v1/instance").raise_for_status().json()
     config = info["auth"]
@@ -116,6 +116,18 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
     headers = {"Authorization": "Bearer " + tokens["access_token"], "X-Tubelight-Instance": info["instance_id"]}
     owner = client.get(api + "/v1/session", headers=headers).raise_for_status().json()
     assert list(owner) == ["id"] and uuid.UUID(owner["id"])
+    if pairings is not None:
+        endpoint = api + "/v1/pairing"
+        if pairings:
+            previous = pairings["pairing_id"]
+            client.delete(endpoint + "/" + previous, headers=headers).raise_for_status()
+            assert client.delete(endpoint + "/" + previous, headers=headers).status_code == 404
+        issued = client.post(endpoint, headers=headers).raise_for_status().json()
+        request = {"device_id": str(uuid.uuid4()), "code": issued["code"]}
+        result = client.post(endpoint + "/redeem", headers=headers, json=request).raise_for_status().json()
+        assert result["pairing_id"] == issued["pairing_id"]
+        assert client.post(endpoint + "/redeem", headers=headers, json=request).status_code == 404
+        pairings["pairing_id"] = issued["pairing_id"]
     projects = api + "/v1/projects"
     if project is None:
         denied = client.post(projects, headers=headers, json={"name": "Missing", "teammate_ids": [str(uuid.uuid4())]})
@@ -140,7 +152,7 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
     return owner, project, codes
 
 
-def exercise(tmp):
+def exercise(tmp, *, export=None, recover=None):
     subject = str(uuid.uuid4())
     secret, password = secrets.token_hex(24), secrets.token_hex(24)
     generate(tmp / ".env", ISSUER, ISSUER + "/protocol/openid-connect/token/introspect",
@@ -177,6 +189,31 @@ services:
       SSL_CERT_FILE: /test-ca.pem
 """)
     compose_project = "tlcheck" + secrets.token_hex(5)
+    extra = []
+    if recover:
+        from cold_backup import restore
+        fixture_data = json.loads((recover / "fixture.json").read_text())
+        compose_project = fixture_data["project_name"]
+        if not re.fullmatch(r"tlcheck[0-9a-f]{10}", compose_project):
+            raise ValueError("Expected a disposable test project")
+        label = "label=com.docker.compose.project=" + compose_project
+        for command in (["ps", "-aq"], ["volume", "ls", "-q"], ["network", "ls", "-q"]):
+            if subprocess.check_output(["docker", *command, "--filter", label]).strip():
+                raise ValueError("Refusing to replace an existing Compose project")
+        target = tmp / "target"
+        restore(compose_project, recover / "snapshot", target)
+        shutil.copyfile(target / ".env", tmp / ".env")
+        extra = ["-f", target / "restore.yaml"]
+        # Fresh TLS certificate, no realm import and no access to the source containers.
+        h2 = tmp / "h2"
+        h2.mkdir()
+        shutil.copyfile(recover / "keycloak.mv.db", h2 / "keycloakdb.mv.db")
+        (h2 / "keycloakdb.mv.db").chmod(0o666)
+        h2.chmod(0o777)
+        override = tmp / "override.yaml"
+        override.write_text(override.read_text().replace("--import-realm, ", "").replace(
+            f"{tmp}/check-realm.json:/opt/keycloak/data/import/check-realm.json:ro",
+            f"{h2}:/opt/keycloak/data/h2"))
     command = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]
     # Shell variables normally override --env-file. Never inherit deployment credentials.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TL_", "COMPOSE_", "ATTACHMENT_", "OPENROUTER_"))}
@@ -185,7 +222,7 @@ services:
     def compose(*args):
         return subprocess.check_output([*command, "-p", compose_project, "--env-file", tmp / ".env",
                                         "-f", ROOT / "compose.yaml", "-f", tmp / "override.yaml",
-                                        *args], text=True, env=env).strip()
+                                        *extra, *args], text=True, env=env).strip()
 
     try:
         compose("up", "--build", "-d")
@@ -203,7 +240,15 @@ services:
                 time.sleep(1)
             else:
                 raise RuntimeError("Keycloak or API failed readiness")
-            owner, project, codes = mobile_login(client, kc, api, password)
+            if recover:
+                recovered, _, _ = mobile_login(client, kc, api, fixture_data["password"],
+                    code=fixture_data["next"], replay=fixture_data["used"], project=fixture_data["project"],
+                    pairings=fixture_data["pairings"])
+                assert recovered == fixture_data["owner"]
+                print("PASS: restored provider rejected used code and reauthenticated the original project owner")
+                return
+            pairings = {} if export else None
+            owner, project, codes = mobile_login(client, kc, api, password, pairings=pairings)
             assert owner["id"] == expected_owner
             print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
             for code, replay in [(codes[0], None), (codes[1], codes[0])]:
@@ -211,6 +256,19 @@ services:
                 recovered, _, _ = mobile_login(client, kc, api, password, code=code,
                                                 replay=replay, project=project)
                 assert recovered == owner
+                if export:
+                    from cold_backup import backup
+                    export.mkdir(mode=0o700)
+                    container = compose("ps", "-q", "keycloak")
+                    compose("stop", "api", "records", "db", "keycloak")
+                    backup(compose_project, settings_file, export / "snapshot")
+                    subprocess.run(["docker", "cp", container + ":/opt/keycloak/data/h2/keycloakdb.mv.db",
+                                    export / "keycloak.mv.db"], check=True)
+                    (export / "fixture.json").write_text(json.dumps({
+                        "project_name": compose_project, "password": password, "owner": owner,
+                        "project": project, "pairings": pairings, "used": codes[0], "next": codes[1]}))
+                    print("PASS: stopped synthetic installation and exported the enrolled identity provider")
+                    return
             print("PASS: recovery enrollment, single use, replay rejection and stable owner")
             auth = ("companion-test", secret)
 
@@ -388,8 +446,17 @@ asyncio.run(check())
         print("PASS: portable container refused unverified records before API startup")
     finally:
         compose("down", "-v", "--rmi", "local")
+        if recover:
+            for volume in json.loads((target / "restore.yaml").read_text())["volumes"].values():
+                subprocess.run(["docker", "volume", "rm", volume["name"]], check=True)
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--export-fixture", type=Path)
+    modes.add_argument("--recover-fixture", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(directory))
+        exercise(Path(directory), export=args.export_fixture, recover=args.recover_fixture)
