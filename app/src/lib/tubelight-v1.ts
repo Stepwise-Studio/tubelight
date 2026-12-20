@@ -33,6 +33,9 @@ export function tubelightV1(request: Transport) {
     revoke_pairing(pairing_id: string) {
       return request<void>(`/v1/pairing/${encodeURIComponent(pairing_id)}`, { method: 'DELETE' })
     },
+    session_identity() {
+      return request<Record<string, unknown>>(`/v1/session`, { method: 'GET' })
+    },
     thread_approvals<T = unknown>(thread_id: string) {
       return request<T>(`/v1/threads/${encodeURIComponent(thread_id)}/approvals`, { method: 'GET' })
     },

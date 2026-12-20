@@ -146,6 +146,12 @@ async def instance_info():
     return identity.discovery()
 
 
+@app.get("/v1/session")
+async def session_identity(user: User = Depends(current_user)) -> dict[str, str]:
+    """Resolve the provider subject to the stable Tubelight workspace owner."""
+    return {"id": user["id"]}
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True, "llm": any(llm.key(p) for p in llm.PROVIDERS), "db": await memory.database_ready(), "docker": runs.docker_ok,
@@ -454,15 +460,12 @@ async def decide(approval_id: str, body: Decision, user: User = Depends(current_
     status = "approved" if body.action in ("approve", "answer", "connected", "signed_in") else "rejected"
     # Claim the card before any side effects, even across service instances.
     claimed = await db.update("approvals", pending, {
-        "status": status, "final_args": body.args if body.action == "approve" else None,
+        "status": status, "resume_action": body.action, "final_args": body.args if body.action == "approve" else None,
         "note": body.note, "answer": body.answer, "decided_at": db.now()})
     if not claimed:
         raise HTTPException(409, "This request was already decided or expired.")
     if needs_password:
         computers.stash_password(user["id"], (body.args or approval["draft"]).get("cmd", ""), body.secret)
-    if body.action == "answer":  # the chosen option reads as the user's reply in the thread
-        await db.insert("messages", {"thread_id": approval["thread_id"], "owner_id": user["id"], "sender_type": "user",
-                                     "text": body.answer.strip(), "run_id": run["id"], "meta": {"answer_to": approval_id}})
     await db.activity(user["id"], "approval_decision", approval["tool_name"], run_id=run["id"],
                       thread_id=approval["thread_id"], teammate_id=approval.get("teammate_id"),
                       input={"approval_id": approval_id, "action": body.action, "note": body.note},

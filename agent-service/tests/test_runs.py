@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock
 
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
@@ -461,6 +462,49 @@ async def test_a_chat_reply_cut_off_by_a_restart_goes_on_where_it_stopped(env):
     await settle()
     assert [m["text"] for m in fdb.rows("messages", sender_type="teammate")] == ["Read all 15: here are the picks."]
     assert fdb.rows("runs", id=run["id"])[0]["status"] == "done"
+
+
+async def test_approved_action_is_resumed_after_restart(env, monkeypatch):
+    from datetime import UTC, datetime
+    from app import runs
+    from tests.conftest import OWNER
+    fdb, _ = env
+    await fdb.insert("runs", {"id": "r", "owner_id": OWNER, "thread_id": "t", "trigger": "message",
+                               "status": "waiting_approval"})
+    await fdb.insert("approvals", {"id": "a", "owner_id": OWNER, "thread_id": "t", "run_id": "r",
+                                   "status": "approved", "tool_name": "send_email", "draft": {},
+                                   "resume_action": "approve", "decided_at": datetime.now(UTC).isoformat()})
+    resume = AsyncMock()
+    monkeypatch.setattr(runs, "resume", resume)
+
+    await runs.sweep_orphans()
+
+    resume.assert_awaited_once()
+    assert resume.await_args.args[0]["id"] == "r"
+    assert resume.await_args.args[1] == {
+        "approval_id": "a", "action": "approve", "args": None, "note": None, "answer": None,
+    }
+
+
+async def test_privileged_approval_is_not_replayed_after_restart(env, monkeypatch):
+    from datetime import UTC, datetime
+    from app import runs
+    from tests.conftest import OWNER
+    fdb, _ = env
+    await fdb.insert("runs", {"id": "r", "owner_id": OWNER, "thread_id": "t", "trigger": "message",
+                               "status": "waiting_approval"})
+    await fdb.insert("approvals", {"id": "a", "owner_id": OWNER, "thread_id": "t", "run_id": "r",
+                                   "status": "approved", "tool_name": "computer_run", "draft": {"sudo": True},
+                                   "resume_action": "approve", "decided_at": datetime.now(UTC).isoformat()})
+    resume = AsyncMock()
+    monkeypatch.setattr(runs, "resume", resume)
+
+    await runs.sweep_orphans()
+
+    resume.assert_not_awaited()
+    card = fdb.rows("approvals", id="a")[0]
+    assert card["status"] == "expired" and card["resume_action"] is None
+    assert fdb.rows("runs", id="r")[0]["status"] == "error"
 
 
 async def test_a_run_stopped_inside_an_action_is_not_redone(env):

@@ -106,7 +106,28 @@ async def _resumable(run: dict[str, Any]) -> bool:
 async def sweep_orphans() -> None:
     """Runs still marked running at startup died with the previous process. A recent chat request goes on where it
     stopped (two of Ivy's replies died in deploys, 2026-10-29); the rest are closed out."""
-    for run in await db.select("runs", {"status": "eq.running"}):
+    orphaned = await db.select("runs", {"status": "eq.running"})
+    queued = await db.select("approvals", {"resume_action": "not.is.null", "order": "decided_at.asc"})
+    recovering = set()
+    for card in queued:
+        run = await db.one("runs", {"id": f"eq.{card['run_id']}", "owner_id": f"eq.{card['owner_id']}",
+                                    "thread_id": f"eq.{card['thread_id']}", "status": "in.(running,waiting_approval)"})
+        action = card["resume_action"]
+        privileged = action == "approve" and card["tool_name"] == "computer_run" and card["draft"].get("sudo")
+        stale = datetime.now(UTC) - datetime.fromisoformat(card["decided_at"]) > timedelta(minutes=15)
+        if not run or privileged or stale:
+            expired = await db.update("approvals", {"id": f"eq.{card['id']}", "resume_action": f"eq.{action}"},
+                                      {"status": "expired", "resume_action": None})
+            if run and expired:
+                await _finish(run["id"], run["owner_id"], run["thread_id"], "error",
+                              "Decision expired during restart. Please try again.")
+        else:
+            await resume(run, {"approval_id": card["id"], "action": action, "args": card.get("final_args"),
+                               "note": card.get("note"), "answer": card.get("answer")})
+        recovering.add(card["run_id"])
+    for run in orphaned:
+        if run["id"] in recovering:
+            continue
         try:
             if run.get("dispatch_pending"):
                 started = datetime.fromisoformat(run["started_at"])
@@ -179,7 +200,13 @@ async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, menti
 
 
 async def resume(run: dict[str, Any], decision: dict[str, Any]) -> None:
-    await db.update("runs", {"id": f"eq.{run['id']}"}, {"status": "running"})
+    # Claim once before invoking any tool. A consumed decision is never replayed.
+    if not await db.update("approvals", {
+        "id": f"eq.{decision['approval_id']}", "run_id": f"eq.{run['id']}",
+        "owner_id": f"eq.{run['owner_id']}", "thread_id": f"eq.{run['thread_id']}",
+        "resume_action": f"eq.{decision['action']}",
+    }, {"resume_action": None}):
+        return
     _spawn(run["id"], _execute(run["id"], run["owner_id"], run["thread_id"], run["trigger"], Command(resume=decision)))
 
 

@@ -15,6 +15,7 @@
     "@supabase/supabase-js": "^2.117.1",
     "expo": "~57.0.25",
     "expo-audio": "~57.0.5",
+    "expo-auth-session": "~57.0.17",
     "expo-blur": "~57.0.3",
     "expo-camera": "~57.0.6",
     "expo-clipboard": "~57.0.2",

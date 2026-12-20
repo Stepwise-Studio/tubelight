@@ -94,6 +94,13 @@ class FakeDB:
         hit = [r for r in self.tables.get(table, []) if all(self._ok(r, k, c) for k, c in match.items())]
         for r in hit:
             r.update(values)
+            if table == "approvals" and "resume_action" in values:
+                if values["resume_action"] == "answer":
+                    await self.insert("messages", {"owner_id": r["owner_id"], "thread_id": r["thread_id"],
+                        "sender_type": "user", "text": r["answer"].strip(), "run_id": r["run_id"],
+                        "meta": {"answer_to": r["id"]}})
+                if values["resume_action"] is None:
+                    await self.update("runs", {"id": "eq." + r["run_id"]}, {"status": "running"})
         return [dict(r) for r in hit]
 
     async def delete(self, table: str, match: dict[str, str]) -> None:

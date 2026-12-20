@@ -1,5 +1,10 @@
 """Disposable end-to-end OAuth check. No production identity or database required."""
+import base64
+import hashlib
+import html
 import json
+import re
+from urllib.parse import parse_qs, urlsplit
 import os
 from pathlib import Path
 import secrets
@@ -27,7 +32,11 @@ def realm(subject, secret, password):
         "users": [{"id": subject, "username": "owner", "enabled": True,
                    "firstName": "Test", "lastName": "Owner", "email": "test@example.org",
                    "emailVerified": True, "credentials": [{"type": "password", "value": password}]}],
-        "clients": [{"clientId": "companion-test", "secret": secret, "enabled": True,
+        "clients": [{"clientId": "tubelight-mobile", "publicClient": True,
+                     "redirectUris": ["tubelight://oidc"], "standardFlowEnabled": True,
+                     "directAccessGrantsEnabled": False, "defaultClientScopes": ["tubelight"],
+                     "attributes": {"pkce.code.challenge.method": "S256"}},
+                    {"clientId": "companion-test", "secret": secret, "enabled": True,
                      "directAccessGrantsEnabled": True, "standardFlowEnabled": False,
                      "defaultClientScopes": ["tubelight"]}],
         "clientScopes": [{
@@ -47,11 +56,50 @@ def realm(subject, secret, password):
     }
 
 
+def mobile_login(client, kc, api, password):
+    """Test the browser redirect and public token exchange against a real realm."""
+    info = client.get(api + "/v1/instance").raise_for_status().json()
+    config = info["auth"]
+    assert config["client_id"] == "tubelight-mobile" and config["issuer"] == ISSUER
+    redirect = "tubelight://oidc"
+    verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(24)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    params = {"client_id": config["client_id"], "scope": config["scope"], "response_type": "code",
+              "redirect_uri": redirect, "state": state}
+    assert client.get(kc + OIDC + "/auth", params=params).status_code in (302, 400)
+    page = client.get(kc + OIDC + "/auth", params={**params, "code_challenge_method": "S256",
+                                                  "code_challenge": challenge}).raise_for_status()
+    action = html.unescape(re.search(r'<form[^>]*action="([^"]+)"', page.text).group(1))
+    if not action.startswith(ISSUER + "/login-actions/"):
+        raise RuntimeError("Unexpected fixture sign-in URL")
+    result = client.post(kc + action.removeprefix("https://keycloak:8443"),
+                         data={"username": "owner", "password": password})
+    if result.status_code != 302 or not result.headers["location"].startswith(redirect + "?"):
+        raise RuntimeError(f"Keycloak login did not redirect ({result.status_code})")
+    query = parse_qs(urlsplit(result.headers["location"]).query)
+    assert query["state"] == [state]
+    exchange = {"grant_type": "authorization_code", "client_id": config["client_id"],
+                "redirect_uri": redirect, "code": query["code"][0], "code_verifier": verifier}
+    tokens = client.post(kc + OIDC + "/token", data=exchange).raise_for_status().json()
+    headers = {"Authorization": "Bearer " + tokens["access_token"], "X-Tubelight-Instance": info["instance_id"]}
+    owner = client.get(api + "/v1/session", headers=headers).raise_for_status().json()
+    assert list(owner) == ["id"] and uuid.UUID(owner["id"])
+    client.get(api + "/v1/workspace", headers=headers).raise_for_status()
+    refreshed = client.post(kc + OIDC + "/token", data={"grant_type": "refresh_token",
+        "client_id": config["client_id"], "refresh_token": tokens["refresh_token"]}).raise_for_status().json()
+    headers["Authorization"] = "Bearer " + refreshed["access_token"]
+    assert client.get(api + "/v1/session", headers=headers).json() == owner
+    client.post(kc + OIDC + "/logout", data={"client_id": config["client_id"],
+                "refresh_token": refreshed["refresh_token"]}).raise_for_status()
+    assert client.get(api + "/v1/session", headers=headers).status_code == 401
+    print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
+
+
 def exercise(tmp):
     subject = str(uuid.uuid4())
     secret, password = secrets.token_hex(24), secrets.token_hex(24)
     generate(tmp / ".env", ISSUER, ISSUER + "/protocol/openid-connect/token/introspect",
-             "companion-test", secret, subject)
+             "companion-test", secret, subject, "tubelight-mobile")
     (tmp / "check-realm.json").write_text(json.dumps(realm(subject, secret, password)))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=keycloak", "-addext", "subjectAltName=DNS:keycloak,IP:127.0.0.1",
@@ -101,6 +149,7 @@ services:
                 time.sleep(1)
             else:
                 raise RuntimeError("Keycloak or API failed readiness")
+            mobile_login(client, kc, api, password)
             auth = ("companion-test", secret)
 
             def login():

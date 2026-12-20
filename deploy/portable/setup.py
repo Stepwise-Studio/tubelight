@@ -8,7 +8,7 @@ import secrets
 import uuid
 
 
-def generate(path, issuer, endpoint, client, secret, subject):
+def generate(path, issuer, endpoint, client, secret, subject, public_client=""):
     owner = str(uuid.uuid4())
     values = {
         "TL_OWNER": owner, "TL_INSTANCE_ID": str(uuid.uuid4()),
@@ -19,6 +19,11 @@ def generate(path, issuer, endpoint, client, secret, subject):
         **{key: secrets.token_hex(32) for key in (
             "TL_ADMIN_PASSWORD", "TL_RECORDS_PASSWORD", "TL_MEMORY_PASSWORD", "TL_LINK_SECRET")},
     }
+    if public_client:
+        if (public_client in (client, secret) or len(public_client) > 255
+                or not public_client.isprintable() or any(c.isspace() for c in public_client)):
+            raise ValueError("Use a separate public client ID")
+        values["TL_OAUTH_PUBLIC_CLIENT_ID"] = public_client
     if not subject or not all(values.values()) or any(any(c in s for c in "'\r\n") for s in values.values()):
         raise ValueError("Use nonempty, single-line settings without single quotes")
     if not all(url.startswith("https://") for url in (issuer, endpoint)):
@@ -31,4 +36,5 @@ def generate(path, issuer, endpoint, client, secret, subject):
 if __name__ == "__main__":
     generate(Path(__file__).with_name(".env"), input("Issuer URL: ").strip(),
              input("Introspection URL: ").strip(), input("Confidential client ID: ").strip(),
-             getpass.getpass("Confidential client secret: "), input("Owner subject (sub): ").strip())
+             getpass.getpass("Confidential client secret: "), input("Owner subject (sub): ").strip(),
+             input("Android public client ID (optional): ").strip())

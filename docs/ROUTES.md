@@ -114,6 +114,7 @@ See [the contract](CONTRACT.md) for behavior and the running server's `/openapi.
 | `/v1/pairing` | POST |
 | `/v1/pairing/redeem` | POST |
 | `/v1/pairing/{pairing_id}` | DELETE |
+| `/v1/session` | GET |
 | `/v1/threads/{thread_id}/approvals` | GET |
 | `/v1/threads/{thread_id}/messages` | GET, POST |
 | `/v1/threads/{thread_id}/read` | PUT |

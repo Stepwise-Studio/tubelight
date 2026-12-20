@@ -31,6 +31,11 @@ select not exists(select from tubelight.migrations where version=4) as needs_dis
 \ir 004.sql
 insert into tubelight.migrations(version) values(4);
 \endif
+select not exists(select from tubelight.migrations where version=5) as needs_handoff \gset
+\if :needs_handoff
+\ir 005.sql
+insert into tubelight.migrations(version) values(5);
+\endif
 select exists(select from public.profiles where id=:'owner') as known_owner \gset
 \if :known_owner
 commit;
