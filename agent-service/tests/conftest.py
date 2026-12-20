@@ -63,10 +63,15 @@ class FakeDB:
 
     async def insert(self, table: str, row: dict) -> dict:
         row = {"id": str(uuid.uuid4()), "created_at": datetime.now(UTC).isoformat(), **DEFAULTS.get(table, {}), **row}
+        if table == "projects":
+            row.setdefault("updated_at", row["created_at"])
         if table == "runs":  # the real table stamps runs with started_at, not created_at
             row.setdefault("started_at", row.pop("created_at"))
         self.tables.setdefault(table, []).append(row)
         return dict(row)
+
+    async def insert_many(self, table: str, rows: list[dict]) -> list[dict]:
+        return [await self.insert(table, row) for row in rows]
 
     async def rpc(self, function: str, args: dict) -> dict:
         if function != "enqueue_message_run":
@@ -144,7 +149,7 @@ def fake_embed(texts: list[str]) -> list[list[float]]:
 @pytest.fixture
 async def env(monkeypatch):
     fdb = FakeDB()
-    for name in ("select", "one", "insert", "update", "delete", "broadcast", "rpc"):
+    for name in ("select", "one", "insert", "insert_many", "update", "delete", "broadcast", "rpc"):
         monkeypatch.setattr(db, name, getattr(fdb, name))
 
     async def no_tz(user_id: str) -> None:

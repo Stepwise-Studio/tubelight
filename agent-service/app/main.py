@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from .attachment_routes import router as attachment_router
 from .pairing import router as pairing_router
@@ -237,6 +237,65 @@ async def cancel_followup(followup_id: str, user: User = Depends(current_user)):
 @app.get("/v1/workspace")
 async def workspace_snapshot(user: User = Depends(current_user)):
     return await workspace.snapshot(user["id"])
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    description: str = Field(default="", max_length=280)
+    color: str = Field(default="#8b9cf7", pattern=r"^#[0-9a-fA-F]{6}$")
+    icon: str | None = Field(default=None, max_length=40)
+    teammate_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def trim_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Project name cannot be empty.")
+        return value.strip()
+
+
+class ProjectOut(BaseModel):
+    id: str
+    owner_id: str
+    name: str
+    description: str
+    repo_url: str | None = None
+    color: str
+    icon: str | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class ProjectMemberOut(BaseModel):
+    project_id: str
+    teammate_id: str
+
+
+class ProjectCreated(BaseModel):
+    project: ProjectOut
+    members: list[ProjectMemberOut]
+
+
+@app.post("/v1/projects", status_code=201)
+async def create_project(body: ProjectCreate, user: User = Depends(current_user)) -> ProjectCreated:
+    teammate_ids = list(dict.fromkeys(str(item) for item in body.teammate_ids))
+    if len(teammate_ids) != len(body.teammate_ids):
+        raise HTTPException(400, "A teammate was selected more than once.")
+    if teammate_ids:
+        owned = await db.select("teammates", {"owner_id": f"eq.{user['id']}", "id": f"in.({','.join(teammate_ids)})",
+                                               "select": "id"})
+        if {item["id"] for item in owned} != set(teammate_ids):
+            raise HTTPException(404, "One of the selected teammates is no longer available.")
+    project = await db.insert("projects", {"owner_id": user["id"], "name": body.name,
+        "description": body.description.strip(), "color": body.color, "icon": body.icon})
+    try:
+        await db.insert_many("project_members", [{"owner_id": user["id"], "project_id": project["id"],
+                                                    "teammate_id": item} for item in teammate_ids])
+    except Exception:
+        await db.delete("projects", {"id": f"eq.{project['id']}", "owner_id": f"eq.{user['id']}"})
+        raise
+    return {"project": project, "members": [{"project_id": project["id"], "teammate_id": item}
+                                              for item in teammate_ids]}
 
 
 class ReadThrough(BaseModel):

@@ -39,3 +39,33 @@ async def test_receipts_are_scoped_monotonic_and_capped(api, env):
         assert (await api.put(path, json={"through": at})).status_code == 200
         assert fake.rows("threads", id=OWNER)[0]["last_read_at"] == expected
     assert fake.rows("threads", id="other")[0]["last_read_at"] == first
+
+
+async def test_versioned_project_create_adds_only_owned_members(api, env):
+    fake, _ = env
+    from tests.conftest import teammate
+    own = teammate(fake, "own", "Own")
+    other = teammate(fake, "other", "Other", owner_id="another")
+    response = await api.post("/v1/projects", json={
+        "name": "  Design  ", "description": "  Shared work  ", "color": "#123abc",
+        "icon": "group", "teammate_ids": [own["id"]],
+    })
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["project"]["name"] == "Design"
+    assert result["project"]["description"] == "Shared work"
+    assert result["members"] == [{"project_id": result["project"]["id"], "teammate_id": own["id"]}]
+    denied = await api.post("/v1/projects", json={"name": "No", "teammate_ids": [other["id"]]})
+    assert denied.status_code == 404, denied.text
+    assert len(fake.rows("projects")) == 1
+
+
+async def test_versioned_project_create_rejects_duplicate_and_invalid_fields(api, env):
+    fake, _ = env
+    from tests.conftest import teammate
+    own = teammate(fake, "own", "Own")
+    duplicate = await api.post("/v1/projects", json={"name": "Design", "teammate_ids": [own["id"], own["id"]]})
+    invalid = await api.post("/v1/projects", json={"name": "   ", "color": "#123456"})
+    assert duplicate.status_code == 400
+    assert invalid.status_code == 422
+    assert not fake.rows("projects")

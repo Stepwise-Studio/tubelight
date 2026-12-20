@@ -72,7 +72,10 @@ def render(spec):
                 init.append("body")
             for field in sorted(query, key=lambda p: not p.get("required")):
                 args.append(field["name"] + (": " if field.get("required") else "?: ") + ts(field["schema"]))
-            result = op["responses"].get("200", {}).get("content", {}).get("application/json")
+            result = next((response.get("content", {}).get("application/json")
+                           for status, response in sorted(op["responses"].items())
+                           if status.isdigit() and 200 <= int(status) < 300
+                           and response.get("content", {}).get("application/json")), None)
             response = ts(result["schema"]) if result else "void"
             if path.endswith("/{ticket}"):
                 response = "Blob"

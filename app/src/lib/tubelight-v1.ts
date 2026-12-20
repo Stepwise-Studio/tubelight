@@ -4,6 +4,10 @@ export type HTTPValidationError = { detail?: ValidationError[] }
 export type LinkRequest = { path: string; download?: string | null }
 export type MessageIn = { client_id?: string | null; text: string; mentions?: string[]; reply_to?: string | null; attachments?: Record<string, unknown>[]; apps?: string[]; voice_task?: boolean }
 export type MessagePage = { messages: Record<string, unknown>[]; next_cursor: string | null }
+export type ProjectCreate = { name: string; description?: string; color?: string; icon?: string | null; teammate_ids?: string[] }
+export type ProjectCreated = { project: ProjectOut; members: ProjectMemberOut[] }
+export type ProjectMemberOut = { project_id: string; teammate_id: string }
+export type ProjectOut = { id: string; owner_id: string; name: string; description: string; repo_url?: string | null; color: string; icon?: string | null; created_at: string; updated_at: string }
 export type ReadThrough = { through: string }
 export type RedeemRequest = { code: string; device_id: string; device_name?: string }
 export type ValidationError = { loc: (string | number)[]; msg: string; type: string; input?: unknown; ctx?: Record<string, unknown> }
@@ -32,6 +36,9 @@ export function tubelightV1(request: Transport) {
     },
     revoke_pairing(pairing_id: string) {
       return request<void>(`/v1/pairing/${encodeURIComponent(pairing_id)}`, { method: 'DELETE' })
+    },
+    create_project(json: ProjectCreate) {
+      return request<ProjectCreated>(`/v1/projects`, { method: 'POST', json })
     },
     session_identity() {
       return request<Record<string, unknown>>(`/v1/session`, { method: 'GET' })
