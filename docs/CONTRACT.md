@@ -60,6 +60,9 @@ See `supabase/migrations/0001_init.sql`. Key rules:
 | `DELETE /v1/projects/{project_id}/members/{teammate_id}` | none | `{ok}` | Removes an owner’s project membership. |
 | `GET /v1/threads/{thread_id}/approvals` | none | `{approvals}` | Returns 404 for inaccessible threads |
 | `GET /v1/threads/{thread_id}/messages` | `limit` 1–100 (default 50), optional opaque URL-encoded `cursor` | `{messages, next_cursor}` | Newest first by timestamp then UUID. Null cursor ends pagination. Invalid cursor returns 400, inaccessible thread returns 404. |
+| `POST /v1/threads` | `{teammate_id, suffix}` | thread | Creates or returns an owner-scoped extra DM thread. The suffix is a client-generated lowercase identifier used to make retries idempotent. |
+| `PATCH /v1/threads/{thread_id}` | `{title?}` | thread | Renames an owner’s extra DM thread. Main DMs and project threads cannot be renamed through this route. |
+| `DELETE /v1/threads/{thread_id}` | none | `{ok}` | Deletes an owner’s extra DM thread; main DMs and project threads are protected. |
 | `POST /v1/threads/{thread_id}/messages` (legacy alias without /v1) | `{text, client_id?, mentions?, reply_to?, attachments?, apps?, voice_task?}` | `{message, run_id}` | Reuse the original client ID and identical body after a lost response. A different payload for the same owner, thread and key returns 409. Omitting the key disables deduplication. |
 | `POST /runs/{run_id}/cancel` | | `{ok}` | |
 | `POST /approvals/{id}` | `{action: "approve"\|"reject", args?: object, note?: string}` | `{ok, status}` | `args` = edited draft (edit+approve). Resumes the paused graph. 409 if already decided or no longer active (a newer message in the thread expires pending approvals) |

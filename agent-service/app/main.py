@@ -294,6 +294,15 @@ class ProjectMembersIn(BaseModel):
     teammate_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
 
 
+class ThreadCreate(BaseModel):
+    teammate_id: uuid.UUID
+    suffix: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9]+$")
+
+
+class ThreadTitle(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+
+
 @app.post("/v1/projects", status_code=201)
 async def create_project(body: ProjectCreate, user: User = Depends(current_user)) -> ProjectCreated:
     teammate_ids = list(dict.fromkeys(str(item) for item in body.teammate_ids))
@@ -358,6 +367,39 @@ async def remove_project_member(project_id: uuid.UUID, teammate_id: uuid.UUID, u
         raise HTTPException(404, "Project not found.")
     await db.delete("project_members", {"project_id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}",
                                           "teammate_id": f"eq.{teammate_id}"})
+    return {"ok": True}
+
+
+@app.post("/v1/threads", status_code=201)
+async def create_thread(body: ThreadCreate, user: User = Depends(current_user)):
+    teammate = await db.one("teammates", {"id": f"eq.{body.teammate_id}", "owner_id": f"eq.{user['id']}"})
+    if not teammate:
+        raise HTTPException(404, "Teammate not found.")
+    thread_id = f"dm:{body.teammate_id}:{body.suffix}"
+    row = {"id": thread_id, "owner_id": user["id"], "kind": "dm", "teammate_id": str(body.teammate_id),
+           "project_id": None, "title": None}
+    existing = await db.one("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}"})
+    if existing:
+        return existing
+    return await db.insert("threads", row)
+
+
+@app.patch("/v1/threads/{thread_id}")
+async def rename_thread(thread_id: str, body: ThreadTitle, user: User = Depends(current_user)):
+    if not re.fullmatch(r"dm:[0-9a-fA-F-]{36}:[a-z0-9]{1,32}", thread_id):
+        raise HTTPException(404, "Extra chat not found.")
+    rows = await db.update("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}"},
+                           {"title": body.title.strip() or None if body.title is not None else None})
+    if not rows:
+        raise HTTPException(404, "Extra chat not found.")
+    return rows[0]
+
+
+@app.delete("/v1/threads/{thread_id}")
+async def delete_thread(thread_id: str, user: User = Depends(current_user)):
+    if not re.fullmatch(r"dm:[0-9a-fA-F-]{36}:[a-z0-9]{1,32}", thread_id):
+        raise HTTPException(404, "Extra chat not found.")
+    await db.delete("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}"})
     return {"ok": True}
 
 

@@ -96,3 +96,21 @@ async def test_project_settings_are_owner_scoped(api, env):
     assert (await api.delete(f"/v1/projects/{project_id}")).status_code == 200
     assert fake.rows("projects", id=foreign["id"], owner_id="another")
     assert fake.rows("teammates", id=other["id"], owner_id="another")
+
+
+async def test_extra_thread_lifecycle_is_owner_scoped(api, env):
+    from tests.conftest import teammate
+    fake, _ = env
+    own = teammate(fake, "own", "Own")
+    other = teammate(fake, "other", "Other", owner_id="another")
+    created = await api.post("/v1/threads", json={"teammate_id": own["id"], "suffix": "room1"})
+    assert created.status_code == 201, created.text
+    thread_id = created.json()["id"]
+    assert thread_id == f"dm:{own['id']}:room1"
+    assert (await api.post("/v1/threads", json={"teammate_id": own["id"], "suffix": "room1"})).json() == created.json()
+    assert (await api.post("/v1/threads", json={"teammate_id": other["id"], "suffix": "private"})).status_code == 404
+    renamed = await api.patch(f"/v1/threads/{thread_id}", json={"title": "  Research  "})
+    assert renamed.status_code == 200 and renamed.json()["title"] == "Research"
+    assert (await api.delete(f"/v1/threads/{thread_id}")).status_code == 200
+    assert not fake.rows("threads", id=thread_id)
+    assert (await api.patch(f"/v1/threads/dm:{own['id']}", json={"title": "no"})).status_code == 404
