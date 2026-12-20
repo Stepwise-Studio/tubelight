@@ -84,3 +84,34 @@ default `tubelight` client scope. An active token without `sub` is rejected.
 Run `python3 deploy/portable/migration_check.py` from the repository root with Docker available. The check creates disposable source and destination databases, imports synthetic rows inside a transaction, replays bootstrap, compares full rows, and transfers owner-scoped files between separate directories with digest verification. The destination must have no hosted auth, storage or realtime schemas.
 
 This fixture uses a fixed table list and synthetic bytes. It does not accept user backups or connection strings. A production migration still needs a quiesced export, capacity checks, complete object inventory, identity mapping, rollback verification and an independent operator.
+
+### Transfer a frozen attachment export
+
+Run from `agent-service` with Python 3.10 or newer. Stop writes first. Export the
+entire attachments bucket to an ordinary directory with one subdirectory per
+owner UUID. Export `select id from public.profiles order by id` as plain text,
+one UUID per line without headers. Use the same snapshot for both exports.
+Keep this list and the manifest private and outside the source directory.
+
+Use an exclusively controlled destination parent on the target filesystem.
+The final directory must be absent. Run as the account that will read the
+objects. These example paths assume a private scratch directory.
+
+```sh
+python3 -m tubelight_storage.transfer inventory ./export ./objects.json --owners ./owners.txt
+python3 -m tubelight_storage.transfer copy ./export ./objects.json --owners ./owners.txt --destination ./restored
+python3 -m tubelight_storage.transfer verify ./restored ./objects.json --owners ./owners.txt
+```
+
+Compare the inventory with the original storage provider's object listing before
+copying. A manifest made from an incomplete export cannot detect objects missing
+before that export. Keep a trusted copy of the manifest. The copy command checks
+available space against payload bytes, streams files into a private sibling
+directory, verifies every size and SHA-256 digest and renames the directory on
+success. Allow extra space for filesystem overhead. Links, unknown owners,
+empty manifests and existing destinations fail closed. After a hard stop,
+inspect any leftover `.tl-stage-*` directory and rerun with a fresh target.
+
+Keep the original snapshot until the database and object references have been
+reconciled and a restore has passed. This tool stages attachments only. It does
+not switch a running service, import database rows or move Vault secrets.
