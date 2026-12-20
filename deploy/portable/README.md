@@ -42,7 +42,26 @@ its volumes on exit. Docker may retain downloaded images and build cache.
 The realm permits direct password grants only to automate the disposable test.
 Do not import this realm into a deployment. The check also exercises a separate
 public client through authorization code exchange, refresh and refresh-token
-revocation. It does not drive the Android browser or test account recovery.
+revocation. It does not drive the Android browser.
+
+### Recovery codes
+
+The test realm forces Keycloak’s recovery code form after the password so
+automated checks cannot accidentally bypass it. The first sign-in enrolls the
+owner and creates a project. Two fresh browser sessions then use consecutive
+codes. The second session first tries the consumed code and must stay at the
+challenge. Both successful logins must see the original owner, project and
+project thread. Codes stay in the disposable test process and realm.
+
+For a real installation, keep your normal second factor. Configure Keycloak
+to offer recovery codes as an alternative to that factor and enroll the owner
+before losing access. Keep the codes offline, separate from the device and
+database backup. Test in a private browser while retaining an existing session.
+After losing a device, revoke its sessions, replace the lost factor and generate
+a fresh set of codes. These codes replace a missing second factor. A forgotten
+password still requires the identity provider’s password reset procedure.
+
+### Android setup
 
 For Android, register a separate public client with standard flow enabled,
 PKCE S256 required and the exact redirect URI `tubelight://oidc`. Allow the

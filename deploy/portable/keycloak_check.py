@@ -29,6 +29,15 @@ IMAGE = "quay.io/keycloak/keycloak:26.4.7@sha256:9409c59bdfb65dbffa20b11e6f18b8a
 def realm(subject, secret, password):
     return {
         "realm": "check", "enabled": True,
+        # Force the backup factor in this disposable realm so CI cannot skip it.
+        "browserFlow": "recovery-check",
+        "authenticationFlows": [{
+            "alias": "recovery-check", "providerId": "basic-flow", "topLevel": True,
+            "authenticationExecutions": [
+                {"authenticator": "auth-username-password-form", "requirement": "REQUIRED", "priority": 10},
+                {"authenticator": "auth-recovery-authn-code-form", "requirement": "REQUIRED", "priority": 20},
+            ],
+        }],
         "users": [{"id": subject, "username": "owner", "enabled": True,
                    "firstName": "Test", "lastName": "Owner", "email": "test@example.org",
                    "emailVerified": True, "credentials": [{"type": "password", "value": password}]}],
@@ -56,7 +65,17 @@ def realm(subject, secret, password):
     }
 
 
-def mobile_login(client, kc, api, password):
+def submit(client, kc, page, fields):
+    form = re.search(r'<form[^>]*action="([^"]+)"', page.text)
+    if not form:
+        raise RuntimeError(f"Missing Keycloak form ({page.status_code})")
+    action = html.unescape(form.group(1))
+    if not action.startswith(ISSUER + "/login-actions/"):
+        raise RuntimeError("Unexpected fixture sign-in URL")
+    return client.post(kc + action.removeprefix("https://keycloak:8443"), data=fields)
+
+
+def mobile_login(client, kc, api, password, *, code=None, replay=None, project=None):
     """Test the browser redirect and public token exchange against a real realm."""
     info = client.get(api + "/v1/instance").raise_for_status().json()
     config = info["auth"]
@@ -69,11 +88,24 @@ def mobile_login(client, kc, api, password):
     assert client.get(kc + OIDC + "/auth", params=params).status_code in (302, 400)
     page = client.get(kc + OIDC + "/auth", params={**params, "code_challenge_method": "S256",
                                                   "code_challenge": challenge}).raise_for_status()
-    action = html.unescape(re.search(r'<form[^>]*action="([^"]+)"', page.text).group(1))
-    if not action.startswith(ISSUER + "/login-actions/"):
-        raise RuntimeError("Unexpected fixture sign-in URL")
-    result = client.post(kc + action.removeprefix("https://keycloak:8443"),
-                         data={"username": "owner", "password": password})
+    result = submit(client, kc, page, {"username": "owner", "password": password})
+    codes = []
+    if code is None:
+        if result.status_code == 302:
+            result = client.get(kc + result.headers["location"].removeprefix("https://keycloak:8443"))
+        fields = dict(re.findall(r'name="(generatedRecoveryAuthnCodes|generatedAt|userLabel)" value="([^"]+)"', result.text))
+        codes.extend(re.findall(r'<li>([A-Za-z0-9]{4}-[A-Za-z0-9]{4}-[A-Za-z0-9]+)</li>', result.text))
+        if len(codes) < 2 or len(fields) != 3:
+            raise RuntimeError(f"Missing recovery enrollment ({result.status_code})")
+        result = submit(client, kc, result, fields)
+    else:
+        if "recoveryCodeInput" not in result.text:
+            raise RuntimeError("Missing second-factor challenge")
+        if replay is not None:
+            result = submit(client, kc, result, {"recoveryCodeInput": replay})
+            if result.status_code != 200 or "recoveryCodeInput" not in result.text:
+                raise RuntimeError("Consumed code did not return to the challenge")
+        result = submit(client, kc, result, {"recoveryCodeInput": code})
     if result.status_code != 302 or not result.headers["location"].startswith(redirect + "?"):
         raise RuntimeError(f"Keycloak login did not redirect ({result.status_code})")
     query = parse_qs(urlsplit(result.headers["location"]).query)
@@ -85,15 +117,17 @@ def mobile_login(client, kc, api, password):
     owner = client.get(api + "/v1/session", headers=headers).raise_for_status().json()
     assert list(owner) == ["id"] and uuid.UUID(owner["id"])
     projects = api + "/v1/projects"
-    denied = client.post(projects, headers=headers, json={"name": "Missing", "teammate_ids": [str(uuid.uuid4())]})
-    assert denied.status_code == 404, denied.status_code
-    created = client.post(projects, headers=headers, json={"name": "Portable"}).raise_for_status().json()
-    project = created["project"]
-    assert project["owner_id"] == owner["id"] and created["members"] == []
+    if project is None:
+        denied = client.post(projects, headers=headers, json={"name": "Missing", "teammate_ids": [str(uuid.uuid4())]})
+        assert denied.status_code == 404, denied.status_code
+        created = client.post(projects, headers=headers, json={"name": "Portable"}).raise_for_status().json()
+        project = created["project"]
+        assert project["owner_id"] == owner["id"] and created["members"] == []
     workspace = client.get(api + "/v1/workspace", headers=headers).raise_for_status().json()
     assert [p["id"] for p in workspace["projects"]] == [project["id"]]
     assert any(t["id"] == "proj:" + project["id"] for t in workspace["threads"])
-    client.delete(projects + "/" + project["id"], headers=headers).raise_for_status()
+    if replay is not None:
+        client.delete(projects + "/" + project["id"], headers=headers).raise_for_status()
     refreshed = client.post(kc + OIDC + "/token", data={"grant_type": "refresh_token",
         "client_id": config["client_id"], "refresh_token": tokens["refresh_token"]}).raise_for_status().json()
     headers["Authorization"] = "Bearer " + refreshed["access_token"]
@@ -103,7 +137,7 @@ def mobile_login(client, kc, api, password):
     rejected = client.get(api + "/v1/session", headers=headers)
     assert rejected.status_code == 401
     assert rejected.headers.get("www-authenticate") == 'Bearer error="invalid_token"'
-    print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
+    return owner, project, codes
 
 
 def exercise(tmp):
@@ -133,14 +167,14 @@ services:
     environment:
       SSL_CERT_FILE: /test-ca.pem
 """)
-    project = "tlcheck" + secrets.token_hex(5)
+    compose_project = "tlcheck" + secrets.token_hex(5)
     command = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]
     # Shell variables normally override --env-file. Never inherit deployment credentials.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TL_", "COMPOSE_", "ATTACHMENT_", "OPENROUTER_"))}
     env["TL_PORT"] = "0"
 
     def compose(*args):
-        return subprocess.check_output([*command, "-p", project, "--env-file", tmp / ".env",
+        return subprocess.check_output([*command, "-p", compose_project, "--env-file", tmp / ".env",
                                         "-f", ROOT / "compose.yaml", "-f", tmp / "override.yaml",
                                         *args], text=True, env=env).strip()
 
@@ -160,7 +194,14 @@ services:
                 time.sleep(1)
             else:
                 raise RuntimeError("Keycloak or API failed readiness")
-            mobile_login(client, kc, api, password)
+            owner, project, codes = mobile_login(client, kc, api, password)
+            print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
+            for code, replay in [(codes[0], None), (codes[1], codes[0])]:
+                client.cookies.clear()
+                recovered, _, _ = mobile_login(client, kc, api, password, code=code,
+                                                replay=replay, project=project)
+                assert recovered == owner
+            print("PASS: recovery enrollment, single use, replay rejection and stable owner")
             auth = ("companion-test", secret)
 
             def login():
