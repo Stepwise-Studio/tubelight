@@ -303,6 +303,10 @@ class ThreadTitle(BaseModel):
     title: str | None = Field(default=None, max_length=120)
 
 
+class ProfilePatch(BaseModel):
+    display_name: str | None = Field(default=None, max_length=80)
+
+
 @app.post("/v1/projects", status_code=201)
 async def create_project(body: ProjectCreate, user: User = Depends(current_user)) -> ProjectCreated:
     teammate_ids = list(dict.fromkeys(str(item) for item in body.teammate_ids))
@@ -401,6 +405,34 @@ async def delete_thread(thread_id: str, user: User = Depends(current_user)):
         raise HTTPException(404, "Extra chat not found.")
     await db.delete("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}"})
     return {"ok": True}
+
+
+@app.get("/v1/profile")
+async def get_profile(user: User = Depends(current_user)):
+    profile = await db.one("profiles", {"id": f"eq.{user['id']}"})
+    if not profile:
+        raise HTTPException(404, "Profile not found.")
+    return profile
+
+
+@app.patch("/v1/profile")
+async def update_profile(body: ProfilePatch, user: User = Depends(current_user)):
+    if "display_name" not in body.model_fields_set:
+        raise HTTPException(400, "Choose a profile field to update.")
+    value = body.display_name.strip() if body.display_name else None
+    rows = await db.update("profiles", {"id": f"eq.{user['id']}"}, {"display_name": value})
+    if not rows:
+        raise HTTPException(404, "Profile not found.")
+    return rows[0]
+
+
+@app.post("/v1/profile/webhook-token")
+async def rotate_webhook_token(user: User = Depends(current_user)):
+    from secrets import token_hex
+    rows = await db.update("profiles", {"id": f"eq.{user['id']}"}, {"webhook_token": token_hex(18)})
+    if not rows:
+        raise HTTPException(404, "Profile not found.")
+    return rows[0]
 
 
 class ReadThrough(BaseModel):

@@ -4,6 +4,7 @@ export type HTTPValidationError = { detail?: ValidationError[] }
 export type LinkRequest = { path: string; download?: string | null }
 export type MessageIn = { client_id?: string | null; text: string; mentions?: string[]; reply_to?: string | null; attachments?: Record<string, unknown>[]; apps?: string[]; voice_task?: boolean }
 export type MessagePage = { messages: Record<string, unknown>[]; next_cursor: string | null }
+export type ProfilePatch = { display_name?: string | null }
 export type ProjectCreate = { name: string; description?: string; color?: string; icon?: string | null; teammate_ids?: string[] }
 export type ProjectCreated = { project: ProjectOut; members: ProjectMemberOut[] }
 export type ProjectMemberOut = { project_id: string; teammate_id: string }
@@ -40,6 +41,15 @@ export function tubelightV1(request: Transport) {
     },
     revoke_pairing(pairing_id: string) {
       return request<void>(`/v1/pairing/${encodeURIComponent(pairing_id)}`, { method: 'DELETE' })
+    },
+    get_profile<T = unknown>() {
+      return request<T>(`/v1/profile`, { method: 'GET' })
+    },
+    update_profile<T = unknown>(json: ProfilePatch) {
+      return request<T>(`/v1/profile`, { method: 'PATCH', json })
+    },
+    rotate_webhook_token<T = unknown>() {
+      return request<T>(`/v1/profile/webhook-token`, { method: 'POST' })
     },
     create_project(json: ProjectCreate) {
       return request<ProjectCreated>(`/v1/projects`, { method: 'POST', json })

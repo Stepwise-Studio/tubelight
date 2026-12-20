@@ -129,7 +129,7 @@ function Hero() {
       const m = data.user?.user_metadata
       if (m) setLook({ banner: m.banner as string | undefined, avatar_path: (m.avatar_path as string | undefined) ?? null })
     }, () => {})
-    supabase.from('profiles').select('*').single().then(({ data }) => { if (data) setProfile(data as Profile) })
+    api<Profile>('/v1/profile').then(setProfile).catch(() => {})
   }, [])
 
   /** Banner, dither and your own photo live on the account (auth metadata), so every phone shows the same. */
@@ -193,9 +193,10 @@ function EditProfile({ open, onClose, profile, name, picture, google, look, onLo
   const saveName = async () => {
     const next = draft?.trim()
     if (!profile || next === undefined || next === (profile.display_name ?? '')) return
-    const { data, error } = await supabase.from('profiles').update({ display_name: next || null }).eq('id', profile.id).select().single()
-    if (error) { toast({ title: 'Unable to save your name', body: 'Check your connection and try again.', tone: 'error' }); return }
-    onSaved(data as Profile)
+    let updated: Profile
+    try { updated = await api<Profile>('/v1/profile', { method: 'PATCH', json: { display_name: next || null } }) }
+    catch { toast({ title: 'Unable to save your name', body: 'Check your connection and try again.', tone: 'error' }); return }
+    onSaved(updated)
     setDraft(null)
     haptic.success()
   }

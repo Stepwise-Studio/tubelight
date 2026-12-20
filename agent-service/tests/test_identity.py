@@ -81,6 +81,18 @@ async def test_mobile_discovery_and_owner(api, configured, monkeypatch):
     assert (await api.get("/v1/session")).json() == {"id": OWNER}
 
 
+async def test_versioned_profile_read_update_and_token_rotation(api, env):
+    fake, _ = env
+    before = (await api.get("/v1/profile")).json()
+    assert before["id"] == OWNER and before["display_name"] == "Akhil"
+    updated = await api.patch("/v1/profile", json={"display_name": "  Jayanth  "})
+    assert updated.status_code == 200 and updated.json()["display_name"] == "Jayanth"
+    assert (await api.patch("/v1/profile", json={})).status_code == 400
+    rotated = await api.post("/v1/profile/webhook-token")
+    assert rotated.status_code == 200 and rotated.json()["webhook_token"] != before["webhook_token"]
+    assert fake.rows("profiles", id=OWNER)[0]["webhook_token"] == rotated.json()["webhook_token"]
+
+
 @pytest.mark.parametrize("bad", ["private-client", "test-only", "two words", "a" * 256])
 def test_never_advertise_confidential_client(configured, monkeypatch, bad):
     monkeypatch.setenv("TL_OAUTH_PUBLIC_CLIENT_ID", bad)
