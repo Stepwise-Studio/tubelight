@@ -1,5 +1,4 @@
 """Synthetic-only recovery exercise. No app imports, env files, host mounts or published ports."""
-import ast
 import hashlib
 import json
 from pathlib import Path
@@ -107,9 +106,7 @@ def main():
         sql("source", BOOT)
         for migration in sorted((ROOT / 'supabase/migrations').glob('*.sql')):
             sql("source", migration.read_text())
-        tree = ast.parse((ROOT / "agent-service/app/mem.py").read_text())
-        schema = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
-                      and getattr(n.targets[0], 'id', '') == "SCHEMA")
+        schema = (ROOT / "agent-service/app/memory_schema.sql").read_text()
         sql("source", "set search_path=langgraph,public,extensions;" + schema)
         for owner in OWNERS:
             sql("source", f"insert into auth.users values ('{owner}','fixture@example.invalid','{{}}')")

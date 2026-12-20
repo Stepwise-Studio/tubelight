@@ -1,5 +1,6 @@
 """Migrate a synthetic hosted fixture into a fresh portable DB, with no live endpoints."""
-import ast
+import json
+import os
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from records import TABLES, migrate
+from verify_restore import audit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -41,7 +43,7 @@ def cluster(socket):
         docker("rm", "-f", cid)
 
 
-def check_attachments(source, target):
+def check_attachments(source, target, connections):
     store = run_path(str(ROOT / "agent-service/tubelight_storage/__init__.py"))
     paths = """select distinct owner_id, item->>'path' from public.messages
                cross join lateral jsonb_array_elements(meta->'attachments') item order by 1, 2"""
@@ -68,6 +70,70 @@ def check_attachments(source, target):
         run("inventory", root)
         run("copy", root, "--destination", destination)
         run("verify", destination)
+        mapping = json.dumps({f"subject-{i}": value for i, value in enumerate(fixture["OWNERS"])})
+        inventory_file = Path(tmp) / "manifest.json"
+
+        def reject_restore(reason, identities=mapping):
+            try:
+                audit(*connections, identities, destination, inventory_file)
+            except ValueError as error:
+                if reason not in str(error):
+                    raise
+            else:
+                raise RuntimeError(f"Expected rejection: {reason}")
+
+        reject_restore("one identity", json.dumps({"only": fixture["OWNERS"][0]}))
+        reject_restore("Duplicate", '{"same":"a","same":"b"}')
+        wrong_size = "update public.messages set meta=jsonb_set(meta, '{attachments,1,size}', '12345')"
+        for database in (source, target):
+            database(wrong_size)
+        reject_restore("size mismatch")
+        for database in (source, target):
+            database("update public.messages set meta=meta #- '{attachments,1,size}'")
+        original = inventory_file.read_bytes()
+        entries = json.loads(original)
+        key = next(iter(entries))
+        path = destination / key
+        payload = path.read_bytes()
+        path.write_bytes(b"x" * len(payload))
+        reject_restore("bytes differ")
+        path.unlink()
+        del entries[key]
+        inventory_file.write_text(json.dumps(entries))
+        reject_restore("Missing message attachment")
+        path.write_bytes(payload)
+        inventory_file.write_bytes(original)
+        target("update public.messages set text='changed'")
+        reject_restore("differ in public.messages")
+        target("update public.messages set text='hello ' || owner_id")
+        env = dict(os.environ, TL_SOURCE_DSN=connections[0], TL_STAGING_DSN=connections[1],
+                   TL_OAUTH_OWNERS=mapping)
+        def verify_cli(status, settings):
+            result = subprocess.run([sys.executable, HERE / "verify_restore.py",
+                                     "--attachments", destination, "--manifest", inventory_file],
+                                    env=settings, capture_output=True, check=False)
+            assert result.returncode == status, result.stderr
+            if status == 1:
+                assert b"private-subject" not in result.stderr and not result.stdout
+                return None
+            return json.loads(result.stdout)
+
+        verify_cli(1, {**env, "TL_OAUTH_OWNERS": '{"private-subject":"invalid"}'})
+        source("create table public.unmigrated_sample as select 1 as id")
+        report = verify_cli(2, env)
+        assert report["review_required"] and report["excluded_source_tables"]["public.unmigrated_sample"] == 1
+        assert report["mapped_profiles"] == 2 and report["referenced"] == 4
+        assert report["pending_approvals"] == 2 and report["enabled_rules"] == 2
+        source("drop table public.unmigrated_sample")
+        # Simulate a separate, quiescent fixture. The verifier itself never resolves work.
+        for database in (source, target):
+            database("""update public.event_rules set enabled=false;
+                        update public.approvals set status='expired';
+                        update public.runs set status='cancelled'""")
+        clean = verify_cli(0, env)
+        assert not clean["review_required"]
+        print("Verified staged database, owner coverage, attachment references and pending work")
+
         for row in target(paths).splitlines():
             owner, key = row.split("|")
             data = store["read_verified"](store["object_path"](destination, key), *manifest.pop(key))
@@ -79,9 +145,7 @@ def check_attachments(source, target):
 
 def main():
     migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
-    tree = ast.parse((ROOT / "agent-service/app/mem.py").read_text())
-    schema = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
-                  and getattr(n.targets[0], "id", "") == "SCHEMA")
+    schema = (ROOT / "agent-service/app/memory_schema.sql").read_text()
     memory = "set search_path=langgraph,public,extensions;" + schema
     with TemporaryDirectory() as tmp, cluster(tmp + "/src") as source, cluster(tmp + "/dst") as target:
         source(fixture["BOOT"])
@@ -96,7 +160,8 @@ def main():
                   'path',owner_id || '/second.bin')))""")
 
         bootstrap = (HERE / "bootstrap.sql").read_text()
-        for name, path in [("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql"),
+        for name, path in [("007.sql", ROOT / "agent-service/app/memory_schema.sql"),
+                           ("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql"),
                            ("004.sql", ROOT / "supabase/migrations/0009_pending_dispatch.sql"),
                            ("006.sql", ROOT / "supabase/migrations/0011_atomic_project.sql"),
                            ("005.sql", ROOT / "supabase/migrations/0010_approval_handoff.sql")]:
@@ -104,7 +169,6 @@ def main():
         owner = fixture["OWNERS"][0]
         target(f"\\setenv TL_OWNER {owner}\n\\setenv TL_RECORDS_PASSWORD fixture\n"
                "\\setenv TL_MEMORY_PASSWORD fixture\n" + bootstrap)
-        target("set role tl_memory;" + memory)
         if target("select count(*) from pg_namespace where nspname in ('auth','storage','realtime')").strip() != "0":
             raise RuntimeError("Unexpected hosted schemas")
 
@@ -151,7 +215,7 @@ def main():
             if original != target(query):
                 raise RuntimeError(f"Mismatch in {table}")
             count += len(original.splitlines())
-        check_attachments(source, target)
+        check_attachments(source, target, connections)
         target(f"""
         begin;
         set role tl_records;

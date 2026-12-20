@@ -89,10 +89,29 @@ This fixture uses a fixed table list and synthetic bytes. It does not accept use
 
 Use two isolated PostgreSQL databases. Restore a quiesced source snapshot to the
 first and keep its credentials read-only. Bootstrap the second with the existing
-owner UUID, all six portable migrations and the service memory schema. Keep its
+owner UUID and all seven portable migrations, including the memory schema. Keep its
 API and workers stopped. Use an empty disposable target with only the bootstrap
 profile. Give the staging connection ownership of the tables so it can suspend
 the four application triggers during import. Foreign keys stay enabled.
+
+For a new staging installation, prepare a private JSON object mapping each
+verified provider subject to its existing profile UUID. Review the assignments
+independently. The verifier can check coverage but cannot detect two valid
+subjects assigned to each other's profiles. Run the following in a separate
+checkout without an existing deployment configuration.
+
+```sh
+cd deploy/portable
+python3 setup.py --restore-map /private/owners.json
+docker compose up -d db
+docker compose run --rm migrate
+```
+
+Enter the bootstrap owner's subject when prompted. This creates a new installation
+ID and credentials while preserving profile IDs. For disaster recovery of the
+same installation, restore the matching protected configuration instead. Do not
+start the full stack to initialize memory tables. Run the transfer commands from
+a trusted environment with private database access.
 
 Set `TL_SOURCE_DSN` and `TL_STAGING_DSN` through private environment settings,
 preferably pointing to libpq service entries. Keep passwords out of command
@@ -147,3 +166,29 @@ inspect any leftover `.tl-stage-*` directory and rerun with a fresh target.
 Keep the original snapshot until the database and object references have been
 reconciled and a restore has passed. This tool stages attachments only. It does
 not switch a running service, import database rows or move Vault secrets.
+
+### Verify the staged restore
+
+With the same frozen source and staging DSNs, set `TL_OAUTH_OWNERS` to the
+reviewed JSON mapping actually configured for the target. From the repository
+root run the read-only check against the staged files and trusted manifest.
+
+```sh
+agent-service/.venv/bin/python deploy/portable/verify_restore.py \
+  --attachments /private/restored --manifest /private/objects.json
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Supported records and objects match and no review items were detected. |
+| 1 | Verification failed. Keep staging offline and inspect the inputs. |
+| 2 | Integrity checks passed but manual review is required. Keep workers stopped. |
+
+The JSON report counts pending approvals, unfinished runs, queued dispatches,
+queued decisions and enabled rules. It lists populated source tables outside
+the transfer in the public and langgraph schemas and counts objects absent
+from message references. Those files may belong to other features. Preserve
+them until reviewed. The verifier never launches workers, resolves approvals,
+changes account assignments or removes files. Use the exit code to gate any
+startup automation. A direct Compose start bypasses this check. Even a clean
+result still requires provider login tests and a reviewed rollback plan.

@@ -143,8 +143,10 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
 def exercise(tmp):
     subject = str(uuid.uuid4())
     secret, password = secrets.token_hex(24), secrets.token_hex(24)
+    restored_owner = str(uuid.uuid4())
     generate(tmp / ".env", ISSUER, ISSUER + "/protocol/openid-connect/token/introspect",
-             "companion-test", secret, subject, "tubelight-mobile")
+             "companion-test", secret, subject, "tubelight-mobile",
+             restore_map=json.dumps({subject: restored_owner}))
     (tmp / "check-realm.json").write_text(json.dumps(realm(subject, secret, password)))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=keycloak", "-addext", "subjectAltName=DNS:keycloak,IP:127.0.0.1",
@@ -195,6 +197,7 @@ services:
             else:
                 raise RuntimeError("Keycloak or API failed readiness")
             owner, project, codes = mobile_login(client, kc, api, password)
+            assert owner["id"] == restored_owner
             print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
             for code, replay in [(codes[0], None), (codes[1], codes[0])]:
                 client.cookies.clear()
