@@ -84,7 +84,16 @@ def mobile_login(client, kc, api, password):
     headers = {"Authorization": "Bearer " + tokens["access_token"], "X-Tubelight-Instance": info["instance_id"]}
     owner = client.get(api + "/v1/session", headers=headers).raise_for_status().json()
     assert list(owner) == ["id"] and uuid.UUID(owner["id"])
-    client.get(api + "/v1/workspace", headers=headers).raise_for_status()
+    projects = api + "/v1/projects"
+    denied = client.post(projects, headers=headers, json={"name": "Missing", "teammate_ids": [str(uuid.uuid4())]})
+    assert denied.status_code == 404, denied.status_code
+    created = client.post(projects, headers=headers, json={"name": "Portable"}).raise_for_status().json()
+    project = created["project"]
+    assert project["owner_id"] == owner["id"] and created["members"] == []
+    workspace = client.get(api + "/v1/workspace", headers=headers).raise_for_status().json()
+    assert [p["id"] for p in workspace["projects"]] == [project["id"]]
+    assert any(t["id"] == "proj:" + project["id"] for t in workspace["threads"])
+    client.delete(projects + "/" + project["id"], headers=headers).raise_for_status()
     refreshed = client.post(kc + OIDC + "/token", data={"grant_type": "refresh_token",
         "client_id": config["client_id"], "refresh_token": tokens["refresh_token"]}).raise_for_status().json()
     headers["Authorization"] = "Bearer " + refreshed["access_token"]

@@ -76,12 +76,23 @@ class FakeDB:
             duplicate = table == "project_members" and any(
                 existing.get("project_id") == row.get("project_id") and
                 existing.get("teammate_id") == row.get("teammate_id") for existing in self.tables.get(table, []))
+            if table == "threads":
+                duplicate = bool(self.rows(table, id=row["id"]))
             if ignore_duplicates and duplicate:
                 continue
             inserted.append(await self.insert(table, row))
         return inserted
 
     async def rpc(self, function: str, args: dict) -> dict:
+        if function == "create_workspace_project":
+            owner = args["p_owner"]
+            if any(not self.rows("teammates", id=member, owner_id=owner) for member in args["p_members"]):
+                return None
+            project = await self.insert("projects", {"owner_id": owner, **{
+                key: args["p_" + key] for key in ("name", "description", "color", "icon")}})
+            for member in args["p_members"]:
+                await self.insert("project_members", {"owner_id": owner, "project_id": project["id"], "teammate_id": member})
+            return project
         if function != "enqueue_message_run":
             raise AssertionError(f"Unexpected RPC: {function}")
         keys = {"owner_id": args["p_owner_id"], "thread_id": args["p_thread_id"],

@@ -312,19 +312,12 @@ async def create_project(body: ProjectCreate, user: User = Depends(current_user)
     teammate_ids = list(dict.fromkeys(str(item) for item in body.teammate_ids))
     if len(teammate_ids) != len(body.teammate_ids):
         raise HTTPException(400, "A teammate was selected more than once.")
-    if teammate_ids:
-        owned = await db.select("teammates", {"owner_id": f"eq.{user['id']}", "id": f"in.({','.join(teammate_ids)})",
-                                               "select": "id"})
-        if {item["id"] for item in owned} != set(teammate_ids):
-            raise HTTPException(404, "One of the selected teammates is no longer available.")
-    project = await db.insert("projects", {"owner_id": user["id"], "name": body.name,
-        "description": body.description.strip(), "color": body.color, "icon": body.icon})
-    try:
-        await db.insert_many("project_members", [{"owner_id": user["id"], "project_id": project["id"],
-                                                    "teammate_id": item} for item in teammate_ids])
-    except Exception:
-        await db.delete("projects", {"id": f"eq.{project['id']}", "owner_id": f"eq.{user['id']}"})
-        raise
+    project = await db.rpc("create_workspace_project", {
+        "p_owner": user["id"], "p_name": body.name, "p_description": body.description.strip(),
+        "p_color": body.color, "p_icon": body.icon, "p_members": teammate_ids,
+    })
+    if not project:
+        raise HTTPException(404, "One of the selected teammates is no longer available.")
     return {"project": project, "members": [{"project_id": project["id"], "teammate_id": item}
                                               for item in teammate_ids]}
 
@@ -334,6 +327,8 @@ async def update_project(project_id: uuid.UUID, body: ProjectUpdate, user: User 
     patch = body.model_dump(exclude_unset=True)
     if not patch:
         raise HTTPException(400, "Choose at least one project field to update.")
+    if any(value is None and key != "icon" for key, value in patch.items()):
+        raise HTTPException(422, "Only the project icon can be cleared with null.")
     patch["updated_at"] = db.now()
     rows = await db.update("projects", {"id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}"}, patch)
     if not rows:
@@ -382,20 +377,21 @@ async def create_thread(body: ThreadCreate, user: User = Depends(current_user)):
     thread_id = f"dm:{body.teammate_id}:{body.suffix}"
     row = {"id": thread_id, "owner_id": user["id"], "kind": "dm", "teammate_id": str(body.teammate_id),
            "project_id": None, "title": None}
-    existing = await db.one("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}"})
-    if existing:
-        return existing
-    return await db.insert("threads", row)
+    inserted = await db.insert_many("threads", [row], ignore_duplicates=True)
+    if inserted:
+        return inserted[0]
+    return await owned("threads", thread_id, user, "conversation")
+
 
 
 @app.patch("/v1/threads/{thread_id}")
 async def rename_thread(thread_id: str, body: ThreadTitle, user: User = Depends(current_user)):
-    if not re.fullmatch(r"dm:[0-9a-fA-F-]{36}:[a-z0-9]{1,32}", thread_id):
-        raise HTTPException(404, "Extra chat not found.")
+    if not re.fullmatch(r"dm:[0-9a-fA-F-]{36}(?::[a-z0-9]{1,32})?", thread_id):
+        raise HTTPException(404, "Chat not found.")
     rows = await db.update("threads", {"id": f"eq.{thread_id}", "owner_id": f"eq.{user['id']}"},
                            {"title": body.title.strip() or None if body.title is not None else None})
     if not rows:
-        raise HTTPException(404, "Extra chat not found.")
+        raise HTTPException(404, "Chat not found.")
     return rows[0]
 
 

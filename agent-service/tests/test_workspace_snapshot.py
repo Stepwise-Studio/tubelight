@@ -113,4 +113,7 @@ async def test_extra_thread_lifecycle_is_owner_scoped(api, env):
     assert renamed.status_code == 200 and renamed.json()["title"] == "Research"
     assert (await api.delete(f"/v1/threads/{thread_id}")).status_code == 200
     assert not fake.rows("threads", id=thread_id)
-    assert (await api.patch(f"/v1/threads/dm:{own['id']}", json={"title": "no"})).status_code == 404
+    main = f"/v1/threads/dm:{own['id']}"
+    assert (await api.patch(main, json={"title": "Inbox"})).json()["title"] == "Inbox"
+    assert (await api.delete(main)).status_code == 404
+    assert len(fake.rows("threads", id="dm:" + own["id"])) == 1
