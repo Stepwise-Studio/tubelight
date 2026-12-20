@@ -41,6 +41,15 @@ select not exists(select from tubelight.migrations where version=6) as needs_pro
 \ir 006.sql
 insert into tubelight.migrations(version) values(6);
 \endif
+select not exists(select from tubelight.migrations where version=7) as needs_memory \gset
+\if :needs_memory
+set local role tl_memory;
+set local search_path=langgraph,public,extensions;
+\ir 007.sql
+reset role;
+reset search_path;
+insert into tubelight.migrations(version) values(7);
+\endif
 select exists(select from public.profiles where id=:'owner') as known_owner \gset
 \if :known_owner
 commit;

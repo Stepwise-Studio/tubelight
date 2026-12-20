@@ -1,4 +1,5 @@
 """Generate a private configuration once. Keep it with the matching data backup."""
+import argparse
 import base64
 import getpass
 import json
@@ -8,13 +9,34 @@ import secrets
 import uuid
 
 
-def generate(path, issuer, endpoint, client, secret, subject, public_client=""):
-    owner = str(uuid.uuid4())
+def parse_owner_map(raw):
+    def unique(entries):
+        result = dict(entries)
+        if len(result) != len(entries):
+            raise ValueError("Duplicate identity in owner map")
+        return result
+
+    mapping = json.loads(raw, object_pairs_hook=unique)
+    if not isinstance(mapping, dict) or not mapping or any(not k or k.strip() != k for k in mapping):
+        raise ValueError("Invalid owner map")
+    if not all(isinstance(value, str) for value in mapping.values()):
+        raise ValueError("Invalid owner UUID")
+    owners = {subject: str(uuid.UUID(value)) for subject, value in mapping.items()}
+    if len(set(owners.values())) != len(owners):
+        raise ValueError("Duplicate owner UUID")
+    return owners
+
+
+def generate(path, issuer, endpoint, client, secret, subject, public_client="", *, restore_map=None):
+    owners = {subject: str(uuid.uuid4())} if restore_map is None else parse_owner_map(restore_map)
+    if subject not in owners:
+        raise ValueError("Bootstrap subject missing from owner map")
+    owner = owners[subject]
     values = {
         "TL_OWNER": owner, "TL_INSTANCE_ID": str(uuid.uuid4()),
         "TL_OAUTH_ISSUER": issuer, "TL_OAUTH_INTROSPECTION_URL": endpoint,
         "TL_OAUTH_CLIENT_ID": client, "TL_OAUTH_CLIENT_SECRET": secret,
-        "TL_OAUTH_OWNERS": json.dumps({subject: owner}),
+        "TL_OAUTH_OWNERS": json.dumps(owners),
         "ATTACHMENT_LINK_KEY": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
         **{key: secrets.token_hex(32) for key in (
             "TL_ADMIN_PASSWORD", "TL_RECORDS_PASSWORD", "TL_MEMORY_PASSWORD", "TL_LINK_SECRET")},
@@ -34,7 +56,11 @@ def generate(path, issuer, endpoint, client, secret, subject, public_client=""):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--restore-map", type=Path, help="Reviewed JSON map of provider subjects to existing profile UUIDs")
+    args = parser.parse_args()
     generate(Path(__file__).with_name(".env"), input("Issuer URL: ").strip(),
              input("Introspection URL: ").strip(), input("Confidential client ID: ").strip(),
              getpass.getpass("Confidential client secret: "), input("Owner subject (sub): ").strip(),
-             input("Android public client ID (optional): ").strip())
+             input("Android public client ID (optional): ").strip(),
+             restore_map=args.restore_map.read_text(encoding="utf-8") if args.restore_map else None)
