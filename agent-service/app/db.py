@@ -90,10 +90,11 @@ async def insert(table: str, row: dict[str, Any]) -> dict[str, Any]:
     return r.json()[0]
 
 
-async def insert_many(table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def insert_many(table: str, rows: list[dict[str, Any]], *, ignore_duplicates: bool = False) -> list[dict[str, Any]]:
     if not rows:
         return []
-    r = await client().post(_records(table), json=rows, headers={"Prefer": "return=representation"})
+    prefer = "return=representation,resolution=ignore-duplicates" if ignore_duplicates else "return=representation"
+    r = await client().post(_records(table), json=rows, headers={"Prefer": prefer})
     _check(r)
     return r.json()
 

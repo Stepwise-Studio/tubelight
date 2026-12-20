@@ -54,6 +54,10 @@ See `supabase/migrations/0001_init.sql`. Key rules:
 | `PUT /v1/threads/{thread_id}/read` | `through` with timezone | `{ok}` | Advances the read marker up to the latest stored message. Older and repeated receipts are harmless. |
 | `GET /v1/workspace` | none | teammates, projects, members, threads, approvals, runs, previews | Owner-scoped snapshot with one latest message per thread |
 | `POST /v1/projects` | `{name, description?, color?, icon?, teammate_ids?}` | `{project, members}` | Creates a project, validates member ownership and assigns members through the versioned API. The database creates its project thread. |
+| `PATCH /v1/projects/{project_id}` | any nonempty subset of `{name, description, color, icon}` | updated project | Updates only an owner’s project and stamps `updated_at`. |
+| `DELETE /v1/projects/{project_id}` | none | `{ok}` | Deletes only an owner’s project and its dependent project thread. |
+| `POST /v1/projects/{project_id}/members` | `{teammate_ids}` | `{ok}` | Adds owner-owned teammates; repeated membership inserts are idempotent. |
+| `DELETE /v1/projects/{project_id}/members/{teammate_id}` | none | `{ok}` | Removes an owner’s project membership. |
 | `GET /v1/threads/{thread_id}/approvals` | none | `{approvals}` | Returns 404 for inaccessible threads |
 | `GET /v1/threads/{thread_id}/messages` | `limit` 1–100 (default 50), optional opaque URL-encoded `cursor` | `{messages, next_cursor}` | Newest first by timestamp then UUID. Null cursor ends pagination. Invalid cursor returns 400, inaccessible thread returns 404. |
 | `POST /v1/threads/{thread_id}/messages` (legacy alias without /v1) | `{text, client_id?, mentions?, reply_to?, attachments?, apps?, voice_task?}` | `{message, run_id}` | Reuse the original client ID and identical body after a lost response. A different payload for the same owner, thread and key returns 409. Omitting the key disables deduplication. |

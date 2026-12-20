@@ -69,3 +69,30 @@ async def test_versioned_project_create_rejects_duplicate_and_invalid_fields(api
     assert duplicate.status_code == 400
     assert invalid.status_code == 422
     assert not fake.rows("projects")
+
+
+async def test_project_settings_are_owner_scoped(api, env):
+    fake, _ = env
+    from tests.conftest import teammate
+    own = teammate(fake, "own", "Own")
+    other = teammate(fake, "other", "Other", owner_id="another")
+    created = await api.post("/v1/projects", json={"name": "Design"})
+    project_id = created.json()["project"]["id"]
+    patch = await api.patch(f"/v1/projects/{project_id}", json={"name": "  Research  ", "color": "#abcdef"})
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["name"] == "Research" and patch.json()["color"] == "#abcdef"
+    assert (await api.patch(f"/v1/projects/{project_id}", json={})).status_code == 400
+    assert (await api.post(f"/v1/projects/{project_id}/members", json={"teammate_ids": [own["id"]]})).status_code == 200
+    assert fake.rows("project_members", project_id=project_id, teammate_id=own["id"])
+    assert (await api.post(f"/v1/projects/{project_id}/members", json={"teammate_ids": [own["id"]]})).status_code == 200
+    assert len(fake.rows("project_members", project_id=project_id, teammate_id=own["id"])) == 1
+    denied = await api.post(f"/v1/projects/{project_id}/members", json={"teammate_ids": [other["id"]]})
+    assert denied.status_code == 404
+    assert (await api.delete(f"/v1/projects/{project_id}/members/{own['id']}")).status_code == 200
+    assert not fake.rows("project_members", project_id=project_id)
+    foreign = await fake.insert("projects", {"owner_id": "another", "name": "Private", "description": "",
+        "color": "#123456", "icon": None, "updated_at": "2026-12-20T00:00:00+00:00"})
+    assert (await api.delete(f"/v1/projects/{foreign['id']}")).status_code == 404
+    assert (await api.delete(f"/v1/projects/{project_id}")).status_code == 200
+    assert fake.rows("projects", id=foreign["id"], owner_id="another")
+    assert fake.rows("teammates", id=other["id"], owner_id="another")

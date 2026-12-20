@@ -7,7 +7,9 @@ export type MessagePage = { messages: Record<string, unknown>[]; next_cursor: st
 export type ProjectCreate = { name: string; description?: string; color?: string; icon?: string | null; teammate_ids?: string[] }
 export type ProjectCreated = { project: ProjectOut; members: ProjectMemberOut[] }
 export type ProjectMemberOut = { project_id: string; teammate_id: string }
+export type ProjectMembersIn = { teammate_ids: string[] }
 export type ProjectOut = { id: string; owner_id: string; name: string; description: string; repo_url?: string | null; color: string; icon?: string | null; created_at: string; updated_at: string }
+export type ProjectUpdate = { name?: string | null; description?: string | null; color?: string | null; icon?: string | null }
 export type ReadThrough = { through: string }
 export type RedeemRequest = { code: string; device_id: string; device_name?: string }
 export type ValidationError = { loc: (string | number)[]; msg: string; type: string; input?: unknown; ctx?: Record<string, unknown> }
@@ -39,6 +41,18 @@ export function tubelightV1(request: Transport) {
     },
     create_project(json: ProjectCreate) {
       return request<ProjectCreated>(`/v1/projects`, { method: 'POST', json })
+    },
+    delete_project<T = unknown>(project_id: string) {
+      return request<T>(`/v1/projects/${encodeURIComponent(project_id)}`, { method: 'DELETE' })
+    },
+    update_project(project_id: string, json: ProjectUpdate) {
+      return request<ProjectOut>(`/v1/projects/${encodeURIComponent(project_id)}`, { method: 'PATCH', json })
+    },
+    add_project_members<T = unknown>(project_id: string, json: ProjectMembersIn) {
+      return request<T>(`/v1/projects/${encodeURIComponent(project_id)}/members`, { method: 'POST', json })
+    },
+    remove_project_member<T = unknown>(project_id: string, teammate_id: string) {
+      return request<T>(`/v1/projects/${encodeURIComponent(project_id)}/members/${encodeURIComponent(teammate_id)}`, { method: 'DELETE' })
     },
     session_identity() {
       return request<Record<string, unknown>>(`/v1/session`, { method: 'GET' })

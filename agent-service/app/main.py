@@ -276,6 +276,24 @@ class ProjectCreated(BaseModel):
     members: list[ProjectMemberOut]
 
 
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=280)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    icon: str | None = Field(default=None, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def trim_optional_name(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Project name cannot be empty.")
+        return value.strip() if value is not None else None
+
+
+class ProjectMembersIn(BaseModel):
+    teammate_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+
+
 @app.post("/v1/projects", status_code=201)
 async def create_project(body: ProjectCreate, user: User = Depends(current_user)) -> ProjectCreated:
     teammate_ids = list(dict.fromkeys(str(item) for item in body.teammate_ids))
@@ -296,6 +314,51 @@ async def create_project(body: ProjectCreate, user: User = Depends(current_user)
         raise
     return {"project": project, "members": [{"project_id": project["id"], "teammate_id": item}
                                               for item in teammate_ids]}
+
+
+@app.patch("/v1/projects/{project_id}")
+async def update_project(project_id: uuid.UUID, body: ProjectUpdate, user: User = Depends(current_user)) -> ProjectOut:
+    patch = body.model_dump(exclude_unset=True)
+    if not patch:
+        raise HTTPException(400, "Choose at least one project field to update.")
+    patch["updated_at"] = db.now()
+    rows = await db.update("projects", {"id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}"}, patch)
+    if not rows:
+        raise HTTPException(404, "Project not found.")
+    return rows[0]
+
+
+@app.delete("/v1/projects/{project_id}")
+async def delete_project(project_id: uuid.UUID, user: User = Depends(current_user)):
+    if not await db.one("projects", {"id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}"}):
+        raise HTTPException(404, "Project not found.")
+    await db.delete("projects", {"id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}"})
+    return {"ok": True}
+
+
+@app.post("/v1/projects/{project_id}/members")
+async def add_project_members(project_id: uuid.UUID, body: ProjectMembersIn, user: User = Depends(current_user)):
+    teammate_ids = list(dict.fromkeys(str(item) for item in body.teammate_ids))
+    if len(teammate_ids) != len(body.teammate_ids):
+        raise HTTPException(400, "A teammate was selected more than once.")
+    if not await db.one("projects", {"id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}"}):
+        raise HTTPException(404, "Project not found.")
+    owned = await db.select("teammates", {"owner_id": f"eq.{user['id']}", "id": f"in.({','.join(teammate_ids)})",
+                                           "select": "id"})
+    if {item["id"] for item in owned} != set(teammate_ids):
+        raise HTTPException(404, "One of the selected teammates is no longer available.")
+    await db.insert_many("project_members", [{"owner_id": user["id"], "project_id": str(project_id),
+                                                "teammate_id": item} for item in teammate_ids], ignore_duplicates=True)
+    return {"ok": True}
+
+
+@app.delete("/v1/projects/{project_id}/members/{teammate_id}")
+async def remove_project_member(project_id: uuid.UUID, teammate_id: uuid.UUID, user: User = Depends(current_user)):
+    if not await db.one("projects", {"id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}"}):
+        raise HTTPException(404, "Project not found.")
+    await db.delete("project_members", {"project_id": f"eq.{project_id}", "owner_id": f"eq.{user['id']}",
+                                          "teammate_id": f"eq.{teammate_id}"})
+    return {"ok": True}
 
 
 class ReadThrough(BaseModel):
