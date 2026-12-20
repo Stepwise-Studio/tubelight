@@ -92,65 +92,39 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
   const refresh = useCallback(async () => {
     if (!userId) return
     let snapshot: {teammates: Teammate[]; projects: Project[]; members: ProjectMember[]; threads: Thread[]
-      approvals: Approval[]; runs: Run[]; previews: Record<string, Preview>} | undefined
+      approvals: Approval[]; runs: Run[]; previews: Record<string, Preview>}
     try {
       snapshot = await tubelightV1(api).workspace_snapshot<NonNullable<typeof snapshot>>()
     } catch (e) {
-      if (!(e instanceof ApiError && e.status === 404 && e.message === 'Not Found')) {
-        if (loaded.current) setOffline(true)
-        else setError('Unable to load your workspace. Check your connection and pull to refresh.')
-        setLoading(false)
-        return
-      }
-    }
-    const [t, p, m, th, a, r] = snapshot
-      ? [snapshot.teammates, snapshot.projects, snapshot.members, snapshot.threads, snapshot.approvals, snapshot.runs]
-          .map(data => ({ data, error: null }))
-      : await Promise.all([
-          supabase.from('teammates').select('*').order('created_at'),
-          supabase.from('projects').select('*').order('created_at'),
-          supabase.from('project_members').select('*').order('added_at'),
-          supabase.from('threads').select('*'),
-          supabase.from('approvals').select('*').eq('status', 'pending').eq('kind', 'approval').order('created_at', { ascending: false }),
-          supabase.from('runs').select('*').in('status', LIVE),
-        ])
-    const failed = [t, p, m, th, a, r].find((x) => x.error)
-    if (failed) {
-      // Offline with the saved copy (or an earlier load) on screen: keep it, like WhatsApp; say so quietly.
       if (loaded.current) setOffline(true)
-      else setError('Unable to load your workspace. Check your connection and pull to refresh.')
+      else setError(e instanceof ApiError && e.status === 404
+        ? 'This server needs an update to support the current app.'
+        : 'Unable to load your workspace. Check your connection and pull to refresh.')
       setLoading(false)
       return
     }
+    const { teammates: t, projects: p, members: m, threads: th, approvals: a, runs: r } = snapshot
     setError(null)
     setOffline(false)
     outbox.flush()
-    setTeammates(t.data as Teammate[])
-    known.current = new Set((t.data as Teammate[]).map((x) => x.id))
-    setProjects(p.data as Project[])
-    setMembers(m.data as ProjectMember[])
-    setThreads(th.data as Thread[])
-    setPending(a.data as Approval[])
-    setLiveRuns(r.data as Run[])
+    setTeammates(t)
+    known.current = new Set(t.map((x) => x.id))
+    setProjects(p)
+    setMembers(m)
+    setThreads(th)
+    setPending(a)
+    setLiveRuns(r)
     // Show the lists now; last-message previews fill in right after instead of holding the whole inbox.
     loaded.current = true
     setLoading(false)
-    // Only legacy servers require individual preview reads. Reuse any newer realtime previews.
     const have = previewsRef.current
-    const stale = snapshot ? [] : (th.data as Thread[]).filter((x) => x.last_message_at && !(have[x.id] && Date.parse(have[x.id].created_at) >= Date.parse(x.last_message_at!)))
-    const rows = await Promise.all(
-      stale.map((x) =>
-        supabase.from('messages').select('id,thread_id,sender_type,teammate_id,text,kind,created_at')
-          .eq('thread_id', x.id).order('created_at', { ascending: false }).limit(1).maybeSingle()),
-    )
     const next: Record<string, Preview> = {}
-    for (const x of th.data as Thread[]) if (have[x.id] && x.last_message_at) next[x.id] = have[x.id]
+    for (const x of th) if (have[x.id] && x.last_message_at) next[x.id] = have[x.id]
     for (const [id, preview] of Object.entries(snapshot?.previews ?? {})) {
       if (!next[id] || Date.parse(preview.created_at) >= Date.parse(next[id].created_at)) next[id] = preview
     }
-    for (const row of rows) if (row.data) next[row.data.thread_id] = row.data as Preview
     setPreviews(next)
-    AsyncStorage.setItem(accountKey(userId, 'workspace'), JSON.stringify({ t: t.data, p: p.data, m: m.data, th: th.data, a: a.data, previews: next })).catch(() => {})
+    AsyncStorage.setItem(accountKey(userId, 'workspace'), JSON.stringify({ t, p, m, th, a, previews: next })).catch(() => {})
   }, [userId])
 
   // The last workspace is kept on the phone: the inbox shows at once on a cold start, and with no connection at all.
