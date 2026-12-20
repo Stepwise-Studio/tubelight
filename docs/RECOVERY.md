@@ -41,3 +41,24 @@ Resolve effective paths from the running configuration. Store an inventory with 
 3. Restore required roles, extensions and identity mappings first, followed by schema and rows, blobs, permissions and key material. Keep outbound tools and all workers disabled. Verify hashes, two-owner isolation, representative downloads, profile history, task counts and checkpoint resume.
 4. Reconcile outstanding external actions against receipts. Run a read-only client smoke test. Enable a single scheduler only after confirming the old one remains stopped. Record elapsed restore time and any missing state.
 5. On mismatch, keep both targets read-only. Before new writes, reconnect to the unchanged source and resume only its workers. After new writes, reconcile the delta before switching. Never let two schedulers replay the same work.
+
+## Interrupted Vault publication
+
+The service creates a private `<item-id>.pending` marker before moving the
+upload into the owner directory. A lost write response triggers a lookup of
+the same owner and item. An acknowledged write or confirmed record clears
+the marker without issuing a second insert.
+
+At startup the background owner checks remaining markers. A matching regular
+file and metadata size clear a stale marker. A marker without either bytes or
+metadata is removed. Any other mismatch is retained and counted in the log.
+The check does not validate the contents of equal-size files.
+
+For an unresolved item, stop writers and preserve the volume first. Compare
+the owner, item ID, byte count and a trusted source hash with the matching
+Vault store entry. If only bytes exist, the service cannot infer the intended
+folder or sharing settings. Keep those bytes private until the owner confirms
+the destination. If only metadata exists, restore the original bytes from the
+matching backup. Never promote an unconfirmed file to the Vault root, where
+it could become visible to agents. Restart the background owner and check
+the unresolved count again.

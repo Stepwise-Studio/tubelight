@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -184,16 +185,51 @@ async def add_file(owner_id: str, name: str, data_path: Path, size: int, parent:
     key = str(uuid.uuid4())
     dest = file_path(owner_id, key)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(data_path), dest)
     name = clean_name(name)
+    if not synced:
+        name = await _unique(owner_id, parent, name)
+    marker = dest.with_suffix(".pending")
+    marker.touch(mode=0o600, exist_ok=False)
+    shutil.move(str(data_path), dest)
     if not mime or mime in ("application/octet-stream", "binary/octet-stream"):
         mime = mime_of(name)
     meta = {**await asyncio.to_thread(_inspect, owner_id, key, mime), **(synced or {})}
     now = _now()
-    row = {"kind": "file", "name": name if synced else await _unique(owner_id, parent, name), "parent": parent, "mime": mime, "size": size,
+    row = {"kind": "file", "name": name, "parent": parent, "mime": mime, "size": size,
            "meta": meta, "starred": False, "created_at": now, "updated_at": now}
-    await memory.store.aput(_ns(owner_id), key, row, index=False)
+    try:
+        await memory.store.aput(_ns(owner_id), key, row, index=False)
+    except Exception:
+        # A lost response may follow a committed write. Never delete the bytes
+        # or repeat the insert based on a transport error alone.
+        if not await get(owner_id, key):
+            raise
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        # The item is committed. Returning an error would encourage a duplicate.
+        logging.getLogger(__name__).warning("Vault marker cleanup deferred until restart")
     return {"id": key, **row}
+
+
+async def reconcile_uploads() -> int:
+    """Only the startup owner inspects interrupted uploads. Never republish deleted items."""
+    unresolved = 0
+    for marker in await asyncio.to_thread(lambda: list(ROOT.glob("*/*.pending"))):
+        owner, key = marker.parent.name, marker.stem
+        if marker.parent.is_symlink() or not all(re.fullmatch(r"[0-9a-f-]{36}", v) for v in (owner, key)):
+            continue
+        path = file_path(owner, key)
+        row = await get(owner, key)
+        if row and path.is_file() and not path.is_symlink() and path.stat().st_size == row.get("size"):
+            marker.unlink(missing_ok=True)
+        elif not row and not path.exists():
+            marker.unlink(missing_ok=True)
+        else:
+            unresolved += 1
+    if unresolved:
+        logging.getLogger(__name__).warning("%d incomplete Vault uploads retained for review", unresolved)
+    return unresolved
 
 
 async def add_bytes(owner_id: str, name: str, data: bytes, parent: str = "", mime: str = "") -> dict[str, Any]:
@@ -202,7 +238,10 @@ async def add_bytes(owner_id: str, name: str, data: bytes, parent: str = "", mim
     tmp = ROOT / owner_id / f".in-{uuid.uuid4()}"
     tmp.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_bytes(data)
-    return await add_file(owner_id, name, tmp, len(data), parent, mime)
+    try:
+        return await add_file(owner_id, name, tmp, len(data), parent, mime)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 LOOK_KEYS = {"color", "icon"}

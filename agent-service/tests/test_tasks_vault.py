@@ -179,3 +179,84 @@ async def test_a_url_encoded_name_is_found_by_its_real_name(env, tmp_path, monke
     ivy = {"id": "i1", "name": "Ivy", "handle": "ivy", "role": "Inbox", "avatar_shape": "face:ivy", "allowed_toolkits": []}
     tool = {t.name: t for t in tools.build(graph.RunCtx(run_id="r", owner_id=U, thread_id="dm:i1", members=[ivy]), ivy, [])}["vault"]
     assert "what to look for" in await tool.ainvoke({"action": "read", "path": "MiVi_Brief (1).md"})
+
+
+async def test_vault_commit_response_lost(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(vault, "ROOT", tmp_path)
+    store = vault.memory.store
+    put = store.aput
+
+    async def lost(self, *args, **kwargs):
+        await put(*args, **kwargs)
+        raise ConnectionError("reply lost")
+
+    monkeypatch.setattr(type(store), "aput", lost)
+    row = await vault.add_bytes(U, "one.bin", b"one")
+    assert vault.read_bytes(U, row["id"]) == b"one"
+    assert len(await vault.items(U)) == 1
+    assert not list(tmp_path.rglob("*.pending"))
+
+
+async def test_vault_restart_keeps_unconfirmed_bytes_private(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(vault, "ROOT", tmp_path)
+    row = await vault.add_bytes(U, "committed.bin", b"yes")
+    confirmed = vault.file_path(U, row["id"], ".pending")
+    confirmed.touch()
+
+    async def failed(*args, **kwargs):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr(type(vault.memory.store), "aput", failed)
+    with pytest.raises(ConnectionError):
+        await vault.add_bytes(U, "unconfirmed.bin", b"keep")
+    assert await vault.reconcile_uploads() == 1
+    assert not confirmed.exists()
+    [marker] = tmp_path.rglob("*.pending")
+    assert marker.with_suffix("").read_bytes() == b"keep"
+    assert [item["id"] for item in await vault.items(U)] == [row["id"]]
+
+
+async def test_cancel_after_vault_commit_reconciles_on_restart(env, tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(vault, "ROOT", tmp_path)
+    store = vault.memory.store
+    put = store.aput
+    committed = asyncio.Event()
+
+    async def pause(self, *args, **kwargs):
+        await put(*args, **kwargs)
+        committed.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(type(store), "aput", pause)
+    task = asyncio.create_task(vault.add_bytes(U, "interrupted.bin", b"durable"))
+    await asyncio.wait_for(committed.wait(), timeout=3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(list(tmp_path.rglob("*.pending"))) == 1
+    assert await vault.reconcile_uploads() == 0
+    assert await vault.reconcile_uploads() == 0
+    [row] = await vault.items(U)
+    assert vault.read_bytes(U, row["id"]) == b"durable"
+    assert not list(tmp_path.rglob("*.pending"))
+
+
+async def test_vault_marker_cleanup_failure_does_not_report_failed_upload(env, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(vault, "ROOT", tmp_path)
+    unlink = Path.unlink
+
+    def busy(path, *args, **kwargs):
+        if path.suffix == ".pending":
+            raise OSError("busy")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", busy)
+        row = await vault.add_bytes(U, "one.bin", b"one")
+    assert vault.read_bytes(U, row["id"]) == b"one"
+    assert await vault.reconcile_uploads() == 0
+    assert len(await vault.items(U)) == 1

@@ -149,6 +149,8 @@ def exercise(tmp):
                           if line.startswith("TL_OWNER="))
     other_subject, other_owner = str(uuid.uuid4()), str(uuid.uuid4())
     owners = json.dumps({subject: expected_owner, other_subject: other_owner})
+    settings_file = tmp / ".env"
+    settings_file.write_text(re.sub(r"(?m)^TL_OAUTH_OWNERS=.*$", f"TL_OAUTH_OWNERS='{owners}'", settings_file.read_text()))
     fixture = realm(subject, secret, password)
     fixture["users"].append({**fixture["users"][0], "id": other_subject,
                              "username": "other", "email": "other@example.org"})
@@ -173,7 +175,6 @@ services:
     volumes: ["{tmp}/cert.pem:/test-ca.pem:ro"]
     environment:
       SSL_CERT_FILE: /test-ca.pem
-      TL_OAUTH_OWNERS: '{owners}'
 """)
     compose_project = "tlcheck" + secrets.token_hex(5)
     command = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]
@@ -276,6 +277,104 @@ services:
                 assert link["url"].startswith("/v1/attachments/content/")
                 assert client.get(api + link["url"]).raise_for_status().content == payload
             print("PASS: two OIDC owners isolated projects and same-name private attachments")
+            from cold_backup import backup, restore
+            vault_rows = []
+            for sender, stranger in ((headers, other), (other, headers)):
+                content = secrets.token_bytes(128)
+                row = client.post(api + "/vault/upload", headers=sender,
+                                  files={"file": ("same.bin", content)}).raise_for_status().json()
+                assert client.delete(api + "/vault/" + row["id"], headers=stranger).status_code == 404
+                assert client.get(api + row["url"]).raise_for_status().content == content
+                vault_rows.append((row, content))
+            try:
+                backup(compose_project, tmp / ".env", tmp / "live")
+            except ValueError as exc:
+                assert "Stop the API" in str(exc)
+            else:
+                raise AssertionError("Accepted a live backup")
+            def verify_secret(operation):
+                # Use the application's private key and store against synthetic data only.
+                compose("exec", "-T", "api", "python", "-c", """
+import asyncio, sys
+from app import memory, passwords
+
+async def check():
+    mode, owner, other = sys.argv[1:]
+    await memory.init()
+    try:
+        if mode == "seed":
+            await passwords.save(owner, "fixture.invalid", "demo", "synthetic-recovery-value")
+        assert await passwords.get(other, "fixture.invalid") is None
+        assert await passwords.get(owner, "fixture.invalid") == ("demo", "synthetic-recovery-value")
+    finally:
+        await memory.close()
+
+asyncio.run(check())
+""", operation, expected_owner, other_owner)
+
+            verify_secret("seed")
+            run = str(uuid.uuid4())
+            execute(f"""
+                insert into public.runs(id,owner_id,thread_id,status)
+                  values ('{run}','{expected_owner}','proj:{project_id}','waiting_approval');
+                insert into public.approvals(owner_id,thread_id,run_id,tool_name,title)
+                  values ('{expected_owner}','proj:{project_id}','{run}','fixture','Pending backup test');
+                insert into langgraph.mem_entities(owner,kind,name)
+                  values ('{expected_owner}','project','Restore fixture');
+                insert into langgraph.checkpoints(thread_id,checkpoint_id,checkpoint)
+                  values ('backup-fixture','{run}','{{}}');
+            """)
+            lock = 0x545542454C495447
+            invariants = f"""
+              select (select count(*) from public.approvals where run_id='{run}' and status='pending'),
+                     (select count(*) from public.runs where id='{run}' and status='waiting_approval'),
+                     (select count(*) from langgraph.mem_entities where owner='{expected_owner}' and name='Restore fixture'),
+                     (select count(*) from langgraph.checkpoints where checkpoint_id='{run}'),
+                     (select count(*) from pg_locks where locktype='advisory' and granted
+                       and classid={lock >> 32} and objid={lock & 0xffffffff} and objsubid=1)
+            """
+            assert execute(invariants) == "1|1|1|1|1"
+            compose("stop", "api", "records", "db")
+            snapshot, restored = tmp / "snapshot", tmp / "restore"
+            backup(compose_project, tmp / ".env", snapshot)
+            settings = snapshot / "settings.env"
+            original = settings.read_bytes()
+            settings.write_bytes(original + b"changed")
+            try:
+                restore(compose_project, snapshot, restored)
+            except ValueError as exc:
+                assert "integrity" in str(exc)
+            else:
+                raise AssertionError("Accepted changed configuration")
+            settings.write_bytes(original)
+            # Simulate a fresh host while keeping the old volumes available for rollback.
+            compose("rm", "-f", "api", "records", "migrate", "db")
+            restore(compose_project, snapshot, restored)
+            override = restored / "restore.yaml"
+            try:
+                for target in (restored, tmp):
+                    recovery = ["-f", override] if target == restored else []
+                    def stack(*args):
+                        return subprocess.check_output([*command, "-p", compose_project, "--env-file", target / ".env",
+                            "-f", ROOT / "compose.yaml", "-f", tmp / "override.yaml", *recovery, *args],
+                            text=True, env=env).strip()
+                    stack("up", "-d", "--force-recreate", "--wait", "api")
+                    api = "http://" + stack("port", "api", "8787")
+                    verify_secret("read")
+                    assert execute(count) == "1" and execute(invariants) == "1|1|1|1|1"
+                    for username, (row, content) in zip(("owner", "other"), vault_rows):
+                        token = login(username)["access_token"]
+                        items = client.get(api + "/vault", headers={"Authorization": "Bearer " + token}).raise_for_status().json()["items"]
+                        assert [item["id"] for item in items] == [row["id"]]
+                        assert client.get(api + row["url"]).raise_for_status().content == content
+                    assert client.get(api + link["url"]).raise_for_status().content == payload
+                    if target == restored:
+                        stack("stop", "api", "records", "db")
+                        backup(compose_project, restored / ".env", tmp / "second-backup")
+                print("PASS: isolated Vault, cold restore, signing keys and rollback to original volumes")
+            finally:
+                for volume in json.loads(override.read_text())["volumes"].values():
+                    subprocess.run(["docker", "volume", "rm", volume["name"]], check=False)
         # Exercise the actual image command, including the runtime DB role.
         compose("stop", "api")
         compose("exec", "-T", "db", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1",
