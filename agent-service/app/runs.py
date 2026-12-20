@@ -110,21 +110,13 @@ async def sweep_orphans() -> None:
     queued = await db.select("approvals", {"resume_action": "not.is.null", "order": "decided_at.asc"})
     recovering = set()
     for card in queued:
-        run = await db.one("runs", {"id": f"eq.{card['run_id']}", "owner_id": f"eq.{card['owner_id']}",
-                                    "thread_id": f"eq.{card['thread_id']}", "status": "in.(running,waiting_approval)"})
-        action = card["resume_action"]
-        privileged = action == "approve" and card["tool_name"] == "computer_run" and card["draft"].get("sudo")
-        stale = datetime.now(UTC) - datetime.fromisoformat(card["decided_at"]) > timedelta(minutes=15)
-        if not run or privileged or stale:
-            expired = await db.update("approvals", {"id": f"eq.{card['id']}", "resume_action": f"eq.{action}"},
-                                      {"status": "expired", "resume_action": None})
-            if run and expired:
-                await _finish(run["id"], run["owner_id"], run["thread_id"], "error",
-                              "Decision expired during restart. Please try again.")
-        else:
-            await resume(run, {"approval_id": card["id"], "action": action, "args": card.get("final_args"),
-                               "note": card.get("note"), "answer": card.get("answer")})
         recovering.add(card["run_id"])
+        try:
+            await _recover_approval(card)
+        except Exception:
+            # Keep the durable decision queued for the next restart; never let
+            # orphan recovery execute or close this run after a failed check.
+            log.exception("could not recover approval %s", card.get("id"))
     for run in orphaned:
         if run["id"] in recovering:
             continue
@@ -146,6 +138,23 @@ async def sweep_orphans() -> None:
             log.exception("could not check run %s for resuming", run["id"])
         await _finish(run["id"], run["owner_id"], run["thread_id"], "error", "Interrupted by a server restart.",
                       teammate_id=run["teammate_id"], pending_only=bool(run.get("dispatch_pending")))
+
+
+async def _recover_approval(card: dict[str, Any]) -> None:
+        run = await db.one("runs", {"id": f"eq.{card['run_id']}", "owner_id": f"eq.{card['owner_id']}",
+                                    "thread_id": f"eq.{card['thread_id']}", "status": "in.(running,waiting_approval)"})
+        action = card["resume_action"]
+        privileged = action == "approve" and card["tool_name"] == "computer_run" and card["draft"].get("sudo")
+        stale = datetime.now(UTC) - datetime.fromisoformat(card["decided_at"]) > timedelta(minutes=15)
+        if not run or privileged or stale:
+            expired = await db.update("approvals", {"id": f"eq.{card['id']}", "resume_action": f"eq.{action}"},
+                                      {"status": "expired", "resume_action": None})
+            if run and expired:
+                await _finish(run["id"], run["owner_id"], run["thread_id"], "error",
+                              "Decision expired during restart. Please try again.")
+        else:
+            await resume(run, {"approval_id": card["id"], "action": action, "args": card.get("final_args"),
+                               "note": card.get("note"), "answer": card.get("answer")})
 
 
 async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str] | None = None, apps: list[str] | None = None,
