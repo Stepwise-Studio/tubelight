@@ -1,7 +1,8 @@
 """Run lifecycle: background tasks, per-thread locks, cancel, approval resume."""
 import asyncio
 import logging
-from weakref import WeakValueDictionary
+from uuid import uuid4
+from weakref import WeakSet, WeakValueDictionary
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -12,7 +13,8 @@ from langgraph.types import Command
 from . import automations, brief, computers, db, files, followups, graph, knowledge, learn, llm, mem, memory, mind, phone, sandbox
 
 log = logging.getLogger(__name__)
-tasks: dict[str, asyncio.Task] = {}
+tasks: dict[str, set[asyncio.Task]] = {}
+_restarting: WeakSet[asyncio.Task] = WeakSet()
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 docker_ok = False  # set at startup
 RUN_TIMEOUT_S = 15 * 60  # a run past this is hung, not slow (sandbox commands cap at 10 minutes)
@@ -94,7 +96,18 @@ async def _resumable(run: dict[str, Any]) -> bool:
         return False
     ctx = await load_ctx(run["id"], run["owner_id"], run["thread_id"], run["trigger"], None)
     state = await graph.build(ctx, memory.checkpointer).aget_state({"configurable": {"thread_id": run["thread_id"]}})
-    if not state.next or state.interrupts:
+    if state.values.get("run_id") != run["id"] or not state.next or state.interrupts:
+        return False
+    # A crash between publishing a reply and saving its graph node must never
+    # replay that node. Each completed reply carries the same ID in both stores.
+    replies = await db.select("messages", {
+        "owner_id": f"eq.{run['owner_id']}", "thread_id": f"eq.{run['thread_id']}",
+        "run_id": f"eq.{run['id']}", "sender_type": "eq.teammate", "kind": "eq.text", "select": "meta",
+    })
+    saved = {m.response_metadata.get("tubelight_stream_id") for m in state.values.get("messages", [])
+             if isinstance(m, AIMessage)}
+    saved.discard(None)
+    if any((row.get("meta") or {}).get("stream_id") not in saved for row in replies):
         return False
     if {"tools", "wait"} & set(state.next):
         last = next((m for m in reversed(state.values.get("messages") or []) if isinstance(m, AIMessage)), None)
@@ -106,7 +119,7 @@ async def _resumable(run: dict[str, Any]) -> bool:
 async def sweep_orphans() -> None:
     """Runs still marked running at startup died with the previous process. A recent chat request goes on where it
     stopped (two of Ivy's replies died in deploys, 2026-10-29); the rest are closed out."""
-    orphaned = await db.select("runs", {"status": "eq.running"})
+    orphaned = await db.select("runs", {"status": "eq.running", "order": "started_at.asc,id.asc"})
     queued = await db.select("approvals", {"resume_action": "not.is.null", "order": "decided_at.asc"})
     recovering = set()
     for card in queued:
@@ -118,9 +131,19 @@ async def sweep_orphans() -> None:
             # orphan recovery execute or close this run after a failed check.
             log.exception("could not recover approval %s", card.get("id"))
     for run in orphaned:
-        if run["id"] in recovering:
+        if run["id"] in recovering or run["id"] in tasks:
             continue
         try:
+            # Only the startup owner reopens a claim. A worker that already
+            # crossed the checkpoint boundary no longer matches this token.
+            if token := run.get("dispatch_claim"):
+                if not await db.update("runs", {
+                    "id": f"eq.{run['id']}", "owner_id": f"eq.{run['owner_id']}",
+                    "thread_id": f"eq.{run['thread_id']}", "status": "eq.running",
+                    "dispatch_claim": f"eq.{token}",
+                }, {"dispatch_pending": True, "dispatch_claim": None}):
+                    continue
+                run["dispatch_pending"] = True
             if run.get("dispatch_pending"):
                 started = datetime.fromisoformat(run["started_at"])
                 if run["trigger"] == "message" and datetime.now(UTC) - started <= timedelta(minutes=15):
@@ -136,6 +159,9 @@ async def sweep_orphans() -> None:
                 continue
         except Exception:
             log.exception("could not check run %s for resuming", run["id"])
+            if run.get("dispatch_claim") and not run.get("dispatch_pending"):
+                # An uncertain compare-and-set must not close a different worker's run.
+                continue
         await _finish(run["id"], run["owner_id"], run["thread_id"], "error", "Interrupted by a server restart.",
                       teammate_id=run["teammate_id"], pending_only=bool(run.get("dispatch_pending")))
 
@@ -197,14 +223,15 @@ async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, menti
     if apps or lead or only_apps is not None:
         kw["additional_kwargs"] = {**({"apps": list(apps)} if apps else {}), **({"lead": lead} if lead else {}),
                                    **({"only_apps": list(only_apps)} if only_apps is not None else {})}
-    state = {"messages": [HumanMessage(text, name=sender, **kw) if sender else HumanMessage(text, **kw)],
+    state = {"run_id": run_id, "messages": [HumanMessage(text, name=sender, **kw) if sender else HumanMessage(text, **kw)],
              "queue": queue, "active": None, "handoffs": 0, "plan": {}, "pending": [], "decisions": {}}
+    token = str(uuid4()) if claim else None
     if claim and not await db.update("runs", {
         "id": f"eq.{run_id}", "owner_id": f"eq.{owner_id}", "thread_id": f"eq.{thread_id}",
         "status": "eq.running", "dispatch_pending": "eq.true",
-    }, {"dispatch_pending": False}):
+    }, {"dispatch_pending": False, "dispatch_claim": token}):
         return
-    _spawn(run_id, _execute(run_id, owner_id, thread_id, trigger, state, event_type))
+    _spawn(run_id, _execute(run_id, owner_id, thread_id, trigger, state, event_type, dispatch_claim=token))
     await db.activity(owner_id, "run_start", trigger, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id)
 
 
@@ -219,11 +246,27 @@ async def resume(run: dict[str, Any], decision: dict[str, Any]) -> None:
     _spawn(run["id"], _execute(run["id"], run["owner_id"], run["thread_id"], run["trigger"], Command(resume=decision)))
 
 
+def interrupt_for_shutdown() -> list[asyncio.Task]:
+    """Leave interrupted runs for the startup owner to classify, unlike user cancellation."""
+    active = [task for group in tasks.values() for task in group]
+    for task in active:
+        if not task.cancelling():
+            _restarting.add(task)
+            task.cancel()
+    return active
+
+
 async def cancel(run: dict[str, Any]) -> None:
-    task = tasks.get(run["id"])
-    if task:
+    active = list(tasks.get(run["id"], ()))
+    for task in active:
+        _restarting.discard(task)
         task.cancel()
-    elif run["status"] in ("running", "waiting_approval"):
+    if active:
+        await asyncio.gather(*active, return_exceptions=True)
+        # Cancellation before the coroutine's first instruction skips its handler.
+        if all(not task.cancelled() for task in active):
+            return
+    if run["status"] in ("running", "waiting_approval"):
         await db.update("approvals", {"run_id": f"eq.{run['id']}", "status": "eq.pending"}, {"status": "expired"})
         await _finish(run["id"], run["owner_id"], run["thread_id"], "cancelled")
         sandbox.cleanup_workdir(run["id"])
@@ -231,19 +274,28 @@ async def cancel(run: dict[str, Any]) -> None:
 
 def _spawn(run_id: str, coro) -> None:
     task = asyncio.create_task(coro)
-    tasks[run_id] = task
-    task.add_done_callback(lambda _: tasks.pop(run_id, None))
+    # Several cards can be answered while the first resume holds the thread lock.
+    group = tasks.setdefault(run_id, set())
+    group.add(task)
+
+    def forget(done):
+        group.discard(done)
+        if not group and tasks.get(run_id) is group:
+            tasks.pop(run_id)
+
+    task.add_done_callback(forget)
 
 
 async def _finish(run_id: str, owner_id: str, thread_id: str, status: str, error: str | None = None,
                   teammate_id: str | None = None, *, pending_only: bool = False) -> None:
-    match = {"id": f"eq.{run_id}"}
-    values = {"status": status, "error": error, "ended_at": db.now()}
+    match = {"id": f"eq.{run_id}", "owner_id": f"eq.{owner_id}", "thread_id": f"eq.{thread_id}",
+             "status": "in.(running,waiting_approval)"}
+    values = {"status": status, "error": error, "ended_at": db.now(),
+              "dispatch_pending": False, "dispatch_claim": None}
     if pending_only:
         # Recovery may have lost the claim during prompt preparation.
         match.update(status="eq.running", dispatch_pending="eq.true")
-        values["dispatch_pending"] = False
-    if not await db.update("runs", match, values) and pending_only:
+    if not await db.update("runs", match, values):
         return
     await db.activity(owner_id, "run_end", status, run_id=run_id, thread_id=thread_id, teammate_id=teammate_id,
                       status="error" if status == "error" else "ok", output={"error": error} if error else None)
@@ -262,7 +314,7 @@ async def _supersede(thread_id: str) -> None:
 
 
 async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, graph_input: Any,
-                   event_type: str | None = None) -> None:
+                   event_type: str | None = None, *, dispatch_claim: str | None = None) -> None:
     ctx: graph.RunCtx | None = None
     active, paused = None, False
     try:
@@ -271,14 +323,28 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
             app = graph.build(ctx, memory.checkpointer)
             cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 100}
             state = await app.aget_state(cfg)
+            if graph_input is None and state.values.get("run_id") != run_id:
+                await _finish(run_id, owner_id, thread_id, "error", "A newer request replaced this checkpoint.")
+                return
             if isinstance(graph_input, Command):
-                if not state.interrupts:
+                if not state.interrupts or state.values.get("run_id") != run_id:
                     await db.update("approvals", {"run_id": f"eq.{run_id}", "status": "eq.approved"}, {"status": "expired"})
                     await _finish(run_id, owner_id, thread_id, "cancelled", "This approval was no longer active.")
                     return
-            elif state.interrupts:
+            if dispatch_claim:
+                match = {"id": f"eq.{run_id}", "owner_id": f"eq.{owner_id}", "thread_id": f"eq.{thread_id}",
+                         "status": "eq.running", "dispatch_claim": f"eq.{dispatch_claim}"}
+                if not await db.one("runs", match):
+                    return
+            if state.interrupts and not isinstance(graph_input, Command):
                 await _supersede(thread_id)
-            await app.ainvoke(graph_input, cfg)
+            if dispatch_claim:
+                # Persist only the input before allowing the router or any tool to run.
+                await app.ainvoke(graph_input, cfg, interrupt_before=["router"], durability="sync")
+                if not await db.update("runs", match, {"dispatch_claim": None}):
+                    return
+                graph_input = None
+            await app.ainvoke(graph_input, cfg, durability="sync")
             state = await app.aget_state(cfg)
             active = state.values.get("active")
             paused = bool(state.interrupts)
@@ -300,6 +366,8 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
                     learn.schedule(owner_id, ctx.user_name, tm, ctx.project["id"] if ctx.project else None, run_id,
                                    state.values.get("messages") or [], f"{graph.local_now(ctx):%A, %B %d, %Y}")
     except asyncio.CancelledError:
+        if asyncio.current_task() in _restarting:
+            raise
         await _finish(run_id, owner_id, thread_id, "cancelled", teammate_id=active)
     except Exception as e:
         log.exception("run %s failed", run_id)

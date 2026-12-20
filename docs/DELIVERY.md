@@ -9,6 +9,19 @@ Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New 
 - [OAuth introspection](../agent-service/app/identity.py) is an optional backend validation path for an existing identity provider with explicit subject-to-owner mappings. Supabase remains the default. This does not provision an identity provider or replace Android login, recovery or the database ownership model.
 - Android partitions queues and caches by the configured service URL, Supabase URL and owner. Old unscoped keys are preserved without replay. Selected servers also pin the installation UUID. On cold start the client verifies discovery before sending a session. The service checks the pin on each API request. Interrupted chat snapshots preserve newer events in the client tests.
 
+## Runtime recovery
+
+Apply hosted migration 0012 or portable migration 9 before deploying this runtime.
+Drain active turns and resolve outstanding approvals before upgrading. Older
+checkpoints have no run ID and cannot safely resume. A keyed message interrupted
+during dispatch can restart within 15 minutes. Once its graph input is stored,
+the runtime releases the claim before routing. Only the matching run can resume
+that checkpoint. If a published reply is missing from the checkpoint, recovery
+stops with an error to avoid sending it twice. In-flight actions with an uncertain outcome still require
+manual reconciliation. The restart check reconnects the PostgreSQL checkpoint
+store with a scripted model before and after claim release and after an answer
+is saved. It also checks worker lock handoff. The separate PostgREST exercise tests claim races.
+
 ## Identity and infrastructure
 
 | Service | Baseline evidence | Target and acceptance |
@@ -25,7 +38,7 @@ The seven phases have different sizes. One has met the exit checks listed in the
 
 | Phase | Evidence so far | Remaining acceptance work |
 | --- | --- | --- |
-| 0 · Reliability | Database outage and recovery, concurrent approvals, duplicate sends, competing workers, synthetic restore. Migration 0008 adds atomic message and run creation for keyed sends. Migration 0010 durably records decisions for restart recovery; focused tests cover recovery and prevent replay of privileged approvals. | A crash after dispatch claim and before the first checkpoint still requires explicit retry. Complete resource baselines and the remaining end-to-end failure cases. |
+| 0 · Reliability | Database outage and recovery, concurrent approvals, duplicate sends, competing workers, synthetic restore. Migration 0008 adds atomic message and run creation for keyed sends. Migration 0010 durably records decisions for restart recovery; focused tests cover recovery and prevent replay of privileged approvals. | Keyed messages now retain a recoverable dispatch claim until the input checkpoint is durable. Legacy checkpoints without a run ID require explicit retry. Complete resource baselines and the remaining end-to-end failure cases. |
 | 1 · API | Single-request workspace snapshot with previews, thread history and extra thread lifecycle, profile read/edit/webhook rotation, approvals, receipts, attachments, discovery, scoped mobile storage and project create/edit/delete/member operations use owner-scoped routes. | Two signed-in servers on the same Android build, physical network interruption, incompatible-version handling on device and remaining direct Supabase calls for provider metadata, realtime, rules and other screens. Reconnect event ordering passed in the client tests. |
 | 2 · Desktop | Linux shell, local SQLite, managed files, backup and model selection. | Signed packages, agent feature parity and clean-machine upgrades. All three preview builds passed on 39be4f0. A Linux runtime test exercised loopback Qwen 2.5 0.5B, restart and restore. Packaged offline use still needs verification on each OS. |
 | 3 · Self-host | Docker Compose, private PostgREST socket, PostgreSQL, private files and OAuth introspection. The [staging importer](../deploy/portable/records.py) verified 26 rows in 16 tables with dry-run rollback and rejection of schema drift, cross-owner links and populated targets. The [read-only restore audit](../deploy/portable/verify_restore.py) reconciled four attachments, two mapped owners and pending work. Portable bootstrap initializes memory tables before workers start. The portable container refused an unverified import. [Activation](../deploy/portable/README.md#release-the-restore-hold) requires a new audit and binds startup to the verified owner mapping. A real Keycloak check passed public PKCE sign-in, stable workspace identity, refresh, logout, independent session revocation and one-time backup codes across fresh sessions. | The companion now selects OIDC for discovered servers and restores owner-bound sessions. Verify Android browser handoff, lost-device recovery, production import and independent setup. Portable servers refresh on foreground pending live event replay. Hosted push and photo settings remain disabled there. The protocol check does not establish Android UI login. |

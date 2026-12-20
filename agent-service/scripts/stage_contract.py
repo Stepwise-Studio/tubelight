@@ -1,6 +1,9 @@
 """Isolated real PostgREST exercise. Run python -m scripts.stage_contract with Docker available."""
 import asyncio
 import os
+import subprocess
+import sys
+import tempfile
 import time
 import uuid
 from contextlib import ExitStack
@@ -67,7 +70,15 @@ async def exercise(base):
             await asyncio.gather(*(runs.dispatch(record["message"], None) for _ in range(5)))
             assert launched.count(record["run_id"]) == 1
             assert not (await db.one("runs", key))["dispatch_pending"]
-            print("PASS dispatch claim after interruption")
+            token = (await db.one("runs", key))["dispatch_claim"]
+            assert token
+            await runs.sweep_orphans()
+            replacement = (await db.one("runs", key))["dispatch_claim"]
+            assert replacement and replacement != token
+            assert not await db.update("runs", {**key, "dispatch_claim": "eq." + token},
+                                       {"dispatch_claim": None})
+            assert (await db.one("runs", key))["dispatch_claim"] == replacement
+            print("PASS dispatch recovery and rejection of stale worker claims")
             print("PASS owner isolation, workspace, read receipts, approvals, 10 concurrent sends, 1 run and history cursor")
 
 
@@ -83,7 +94,12 @@ def main():
             cleanup.callback(docker, "rm", "-f", container)
             return container
 
-        pg = start("--network-alias", "db", "-e", "POSTGRES_PASSWORD=fixture", IMAGE, "-c", "wal_level=logical")
+        root = cleanup.enter_context(tempfile.TemporaryDirectory())
+        socket = os.path.join(root, "pg")
+        os.mkdir(socket)
+        os.chmod(socket, 0o777)  # inside a private 0700 directory
+        pg = start("--network-alias", "db", "-v", f"{socket}:/check", "-e", "POSTGRES_PASSWORD=fixture",
+                   IMAGE, "-c", "wal_level=logical", "-c", "unix_socket_directories=/var/run/postgresql,/check")
         for _ in range(60):
             if b"accepting connections" in docker("exec", pg, "sh", "-c", "pg_isready -h 127.0.0.1 || true"):
                 break
@@ -109,6 +125,9 @@ def main():
         else:
             raise RuntimeError("Disposable PostgREST did not start")
         asyncio.run(exercise(base.removesuffix("/rest/v1")))
+        subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_checkpoint_restart.py", "tests/test_background.py"],
+                       env={**os.environ, "TL_TEST_PG": f"host={socket} user=postgres dbname=postgres"},
+                       cwd=ROOT / "agent-service", check=True)
 
 
 if __name__ == "__main__":

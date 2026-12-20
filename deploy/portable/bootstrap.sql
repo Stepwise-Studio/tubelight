@@ -68,6 +68,11 @@ grant usage on schema tubelight to tl_memory;
 grant select on tubelight.restore_state to tl_memory;
 insert into tubelight.migrations(version) values(8);
 \endif
+select not exists(select from tubelight.migrations where version=9) as needs_dispatch_checkpoint \gset
+\if :needs_dispatch_checkpoint
+\ir 009.sql
+insert into tubelight.migrations(version) values(9);
+\endif
 select exists(select from public.profiles where id=:'owner') as known_owner \gset
 \if :known_owner
 commit;

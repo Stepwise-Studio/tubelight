@@ -64,7 +64,7 @@ def audit(source, target, mapping, directory, manifest, *, issuer, activate=Fals
             raise ValueError("Expected a portable destination")
         if activate:
             dst.execute("lock table " + ", ".join(TABLES) + " in share mode")
-        if not dst.execute("select 1 from tubelight.migrations where version=8").fetchone():
+        if not dst.execute("select 1 from tubelight.migrations where version=9").fetchone():
             raise ValueError("Missing portable bootstrap")
         if not issuer.startswith("https://"):
             raise ValueError("Missing HTTPS issuer")

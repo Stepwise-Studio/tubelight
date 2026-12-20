@@ -89,7 +89,7 @@ This fixture uses a fixed table list and synthetic bytes. It does not accept use
 
 Use two isolated PostgreSQL databases. Restore a quiesced source snapshot to the
 first and keep its credentials read-only. Bootstrap the second with the existing
-owner UUID and all eight portable migrations, including the memory schema. Keep its
+owner UUID and all nine portable migrations, including the memory schema. Keep its
 API and workers stopped. Use an empty disposable target with only the bootstrap
 profile. Give the staging connection ownership of the tables so it can suspend
 the four application triggers during import. Foreign keys stay enabled.
