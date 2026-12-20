@@ -8,9 +8,8 @@ import sys
 from setup import parse_owner_map
 
 import psycopg
-from psycopg import sql
 
-from records import TABLES, columns, digest, verify_owners
+from records import TABLES, columns, digest, excluded_tables, verify_owners
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent-service"))
 from tubelight_storage.transfer import inventory  # noqa: E402
@@ -78,16 +77,7 @@ def audit(source, target, mapping, directory, manifest, *, issuer, activate=Fals
         owners = {str(row[0]) for row in dst.execute("select id from public.profiles")}
         check_mapping(mapping, owners)
         objects = check_objects(dst, directory, manifest, owners)
-        excluded = {}
-        for schema, name in src.execute("""
-            select schemaname, tablename from pg_tables
-            where schemaname in ('public','langgraph') order by 1,2
-        """).fetchall():
-            if f"{schema}.{name}" not in TABLES:
-                query = sql.SQL("select count(*) from {}").format(sql.Identifier(schema, name))
-                count = src.execute(query).fetchone()[0]
-                if count:
-                    excluded[f"{schema}.{name}"] = count
+        excluded = excluded_tables(src)
         pending = dst.execute("""
             select (select count(*) from public.runs where status in ('running','waiting_approval')),
                    (select count(*) from public.approvals where status='pending'),

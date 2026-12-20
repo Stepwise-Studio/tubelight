@@ -1,6 +1,7 @@
 """Copy a frozen records snapshot to a fresh, offline portable staging database."""
 import argparse
 import hashlib
+import json
 import os
 from uuid import UUID
 
@@ -75,7 +76,23 @@ def verify_owners(db):
         raise ValueError("Invalid attachment reference")
 
 
-def migrate(source, target, owner, *, commit=False):
+def excluded_tables(src):
+    excluded = {}
+    for schema, name in src.execute("""
+        select schemaname, tablename from pg_tables
+        where schemaname in ('public','langgraph') order by 1,2
+    """).fetchall():
+        if f"{schema}.{name}" not in TABLES:
+            query = sql.SQL("select count(*) from {}").format(sql.Identifier(schema, name))
+            count = src.execute(query).fetchone()[0]
+            if count:
+                excluded[f"{schema}.{name}"] = count
+    return excluded
+
+
+def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commit=False):
+    if inspect_only and commit:
+        raise ValueError("Inspection cannot commit records")
     with psycopg.connect(source) as src, psycopg.connect(target) as dst:
         src.execute("set transaction isolation level repeatable read, read only")
         for db in (src, dst):
@@ -104,6 +121,17 @@ def migrate(source, target, owner, *, commit=False):
             if columns(src, table) != columns(dst, table):
                 raise ValueError(f"Schema mismatch in {table}")
 
+        sizes = {table: src.execute("select pg_total_relation_size(%s::regclass)", (table,)).fetchone()[0]
+                 for table in TABLES}
+        # Budget for a second copy during sorts and WAL in addition to heap and indexes.
+        required = 3 * sum(sizes.values()) + 64 * 1024**2
+        report = {"relation_bytes": sizes, "required_free_bytes": required,
+                  "excluded_source_tables": excluded_tables(src)}
+        if inspect_only:
+            dst.rollback()
+            return report
+        if type(free_bytes) is not int or free_bytes < required:
+            raise ValueError(f"Insufficient staging capacity. Measure at least {required} free bytes on PGDATA.")
         dst.execute("create temporary table imported_profiles (like public.profiles) on commit drop")
         for table in TABLES:
             # Preserve timestamps and existing thread IDs without disabling foreign keys.
@@ -137,10 +165,20 @@ def migrate(source, target, owner, *, commit=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--owner", type=UUID, required=True)
-    parser.add_argument("--commit-staging", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--commit-staging", action="store_true")
+    mode.add_argument("--inspect-only", action="store_true")
+    parser.add_argument("--free-kib", type=int, help="Current available KiB on the target PostgreSQL volume")
     args = parser.parse_args()
     try:
-        migrate(os.environ["TL_SOURCE_DSN"], os.environ["TL_STAGING_DSN"], args.owner, commit=args.commit_staging)
+        report = migrate(os.environ["TL_SOURCE_DSN"], os.environ["TL_STAGING_DSN"], args.owner,
+                         free_bytes=args.free_kib * 1024 if args.free_kib is not None else None,
+                         inspect_only=args.inspect_only, commit=args.commit_staging)
+        if args.inspect_only:
+            print(json.dumps(report, sort_keys=True))
+            raise SystemExit(0)
+    except ValueError as error:
+        parser.exit(1, f"{error}\n")
     except psycopg.Error as error:
         # PostgreSQL diagnostics may contain private row contents.
         parser.exit(1, f"Migration failed ({error.sqlstate or type(error).__name__}). Inspect staging before retry.\n")

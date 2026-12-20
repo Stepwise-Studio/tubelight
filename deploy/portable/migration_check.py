@@ -200,9 +200,17 @@ def main():
         connections = [f"host={tmp}/{name} user=postgres dbname=postgres" for name in ("src", "dst")]
         assert target("select state from tubelight.restore_state").strip() == "waiting"
         before = target("select to_jsonb(p) from profiles p")
-        def expect_rejection(reason):
+        source("create table public.unmapped_fixture(id int); insert into public.unmapped_fixture values (1)")
+        report = migrate(*connections, UUID(owner), inspect_only=True)
+        assert report["excluded_source_tables"]["public.unmapped_fixture"] == 1
+        assert set(report["relation_bytes"]) == set(TABLES)
+        assert report["required_free_bytes"] > sum(report["relation_bytes"].values())
+        source("drop table public.unmapped_fixture")
+        capacity = 1024**3
+
+        def expect_rejection(reason, available=capacity):
             try:
-                migrate(*connections, UUID(owner), commit=True)
+                migrate(*connections, UUID(owner), free_bytes=available, commit=True)
             except ValueError as error:
                 if reason not in str(error):
                     raise
@@ -222,12 +230,15 @@ def main():
         expect_rejection("Invalid attachment")
         source("""update messages set meta=jsonb_set(meta,'{attachments,1,path}',
                   to_jsonb(owner_id::text || '/second.bin'))""")
-        migrate(*connections, UUID(owner))
+        expect_rejection("Insufficient staging capacity", None)
+        expect_rejection("Insufficient staging capacity", report["required_free_bytes"] - 1)
+        assert target("select state from tubelight.restore_state").strip() == "waiting"
+        migrate(*connections, UUID(owner), free_bytes=capacity)
         if target("select to_jsonb(p) from profiles p") != before or target("select id from messages"):
             raise RuntimeError("Dry run changed staging")
-        migrate(*connections, UUID(owner), commit=True)
+        migrate(*connections, UUID(owner), free_bytes=capacity, commit=True)
         try:
-            migrate(*connections, UUID(owner), commit=True)
+            migrate(*connections, UUID(owner), free_bytes=capacity, commit=True)
         except ValueError as error:
             if "bootstrap owner" not in str(error):
                 raise

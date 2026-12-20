@@ -119,8 +119,19 @@ history. Set `TL_OWNER` to the original profile UUID, not the OIDC subject.
 Run from the repository root.
 
 ```sh
-agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER"
+agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER" --inspect-only
+free_kib=$(cd deploy/portable && docker compose exec -T db df -Pk /var/lib/postgresql/data | awk 'NR==2 {print $4}')
+agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER" --free-kib "$free_kib"
 ```
+
+Inspection checks schemas and the empty target, then reports relation sizes and
+nonempty public and langgraph tables outside the allowlist. Review those tables
+before copying. The import requires a fresh measurement from the staging volume
+for both dry run and commit. Repeat the measurement immediately before each.
+The estimate budgets three times the source relation sizes including indexes
+plus 64 MiB for overhead. It cannot reserve space or bound WAL growth. Check
+separate WAL or temporary volumes independently. Attachment transfer checks its
+own destination. If using a remote database, measure its actual PGDATA filesystem.
 
 The default run streams a consistent read-only snapshot, compares the 16
 supported tables by sorted row digests, then rolls back. Schema differences,
