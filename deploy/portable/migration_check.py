@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 fixture = run_path(str(ROOT / "agent-service/scripts/restore_drill.py"))
 docker = fixture["docker"]
+permitted = run_path(str(ROOT / "agent-service/app/portable_start.py"))["permitted"]
 
 
 @contextmanager
@@ -71,11 +72,12 @@ def check_attachments(source, target, connections):
         run("copy", root, "--destination", destination)
         run("verify", destination)
         mapping = json.dumps({f"subject-{i}": value for i, value in enumerate(fixture["OWNERS"])})
+        issuer = "https://provider.example/realm"
         inventory_file = Path(tmp) / "manifest.json"
 
         def reject_restore(reason, identities=mapping):
             try:
-                audit(*connections, identities, destination, inventory_file)
+                audit(*connections, identities, destination, inventory_file, issuer=issuer)
             except ValueError as error:
                 if reason not in str(error):
                     raise
@@ -107,10 +109,13 @@ def check_attachments(source, target, connections):
         reject_restore("differ in public.messages")
         target("update public.messages set text='hello ' || owner_id")
         env = dict(os.environ, TL_SOURCE_DSN=connections[0], TL_STAGING_DSN=connections[1],
-                   TL_OAUTH_OWNERS=mapping)
-        def verify_cli(status, settings):
+                   TL_OAUTH_OWNERS=mapping, TL_OAUTH_ISSUER=issuer)
+        api_dsn = connections[1].replace("user=postgres", "user=tl_memory")
+        assert not permitted(api_dsn, mapping, issuer)
+
+        def verify_cli(status, settings, *options):
             result = subprocess.run([sys.executable, HERE / "verify_restore.py",
-                                     "--attachments", destination, "--manifest", inventory_file],
+                                     "--attachments", destination, "--manifest", inventory_file, *options],
                                     env=settings, capture_output=True, check=False)
             assert result.returncode == status, result.stderr
             if status == 1:
@@ -120,7 +125,9 @@ def check_attachments(source, target, connections):
 
         verify_cli(1, {**env, "TL_OAUTH_OWNERS": '{"private-subject":"invalid"}'})
         source("create table public.unmigrated_sample as select 1 as id")
-        report = verify_cli(2, env)
+        report = verify_cli(2, env, "--activate")
+        assert not permitted(api_dsn, mapping, issuer)
+        assert "review_id" not in report
         assert report["review_required"] and report["excluded_source_tables"]["public.unmigrated_sample"] == 1
         assert report["mapped_profiles"] == 2 and report["referenced"] == 4
         assert report["pending_approvals"] == 2 and report["enabled_rules"] == 2
@@ -131,7 +138,24 @@ def check_attachments(source, target, connections):
                         update public.approvals set status='expired';
                         update public.runs set status='cancelled'""")
         clean = verify_cli(0, env)
-        assert not clean["review_required"]
+        assert not clean["review_required"] and not permitted(api_dsn, mapping, issuer)
+        path.write_bytes(b"x" * len(payload))
+        verify_cli(1, env, "--activate")
+        assert not permitted(api_dsn, mapping, issuer)
+        path.write_bytes(payload)
+        source("create table public.unmigrated_sample as select 1 as id")
+        review = verify_cli(2, env)["review_id"]
+        source("insert into public.unmigrated_sample values (2)")
+        verify_cli(1, env, "--activate", "--reviewed", review)
+        assert not permitted(api_dsn, mapping, issuer)
+        review = verify_cli(2, env)["review_id"]
+        assert verify_cli(0, env, "--activate", "--reviewed", review)["activated"]
+        source("drop table public.unmigrated_sample")
+        assert permitted(api_dsn, mapping, issuer)
+        assert not permitted(api_dsn, mapping.replace("subject-0", "changed"), issuer)
+        assert not permitted(api_dsn, mapping, issuer + "-other")
+        verify_cli(1, env, "--activate")
+        print("Verified startup hold, explicit activation and mapping binding")
         print("Verified staged database, owner coverage, attachment references and pending work")
 
         for row in target(paths).splitlines():
@@ -168,11 +192,12 @@ def main():
             bootstrap = bootstrap.replace(r"\ir " + name, path.read_text())
         owner = fixture["OWNERS"][0]
         target(f"\\setenv TL_OWNER {owner}\n\\setenv TL_RECORDS_PASSWORD fixture\n"
-               "\\setenv TL_MEMORY_PASSWORD fixture\n" + bootstrap)
+               "\\setenv TL_RESTORE_PENDING 1\n\\setenv TL_MEMORY_PASSWORD fixture\n" + bootstrap)
         if target("select count(*) from pg_namespace where nspname in ('auth','storage','realtime')").strip() != "0":
             raise RuntimeError("Unexpected hosted schemas")
 
         connections = [f"host={tmp}/{name} user=postgres dbname=postgres" for name in ("src", "dst")]
+        assert target("select state from tubelight.restore_state").strip() == "waiting"
         before = target("select to_jsonb(p) from profiles p")
         def expect_rejection(reason):
             try:

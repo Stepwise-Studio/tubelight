@@ -89,7 +89,7 @@ This fixture uses a fixed table list and synthetic bytes. It does not accept use
 
 Use two isolated PostgreSQL databases. Restore a quiesced source snapshot to the
 first and keep its credentials read-only. Bootstrap the second with the existing
-owner UUID and all seven portable migrations, including the memory schema. Keep its
+owner UUID and all eight portable migrations, including the memory schema. Keep its
 API and workers stopped. Use an empty disposable target with only the bootstrap
 profile. Give the staging connection ownership of the tables so it can suspend
 the four application triggers during import. Foreign keys stay enabled.
@@ -169,7 +169,8 @@ not switch a running service, import database rows or move Vault secrets.
 
 ### Verify the staged restore
 
-With the same frozen source and staging DSNs, set `TL_OAUTH_OWNERS` to the
+With the same frozen source and staging DSNs, set `TL_OAUTH_ISSUER` to the exact
+HTTPS issuer configured for the target. Set `TL_OAUTH_OWNERS` to the
 reviewed JSON mapping actually configured for the target. From the repository
 root run the read-only check against the staged files and trusted manifest.
 
@@ -189,6 +190,39 @@ queued decisions and enabled rules. It lists populated source tables outside
 the transfer in the public and langgraph schemas and counts objects absent
 from message references. Those files may belong to other features. Preserve
 them until reviewed. The verifier never launches workers, resolves approvals,
-changes account assignments or removes files. Use the exit code to gate any
-startup automation. A direct Compose start bypasses this check. Even a clean
-result still requires provider login tests and a reviewed rollback plan.
+changes account assignments or removes files.
+
+### Release the restore hold
+
+New configurations made with `--restore-map` start on hold. Committing an
+import also sets the hold in the same database transaction. The portable
+container checks the database before launching the API or background workers.
+Repeated bootstrap runs leave the hold intact. Existing installations upgrading
+from versions before migration 8 default to fresh unless explicitly marked
+with `TL_RESTORE_PENDING=1` before migration 8. For older unverified imports,
+repeat the restore on a fresh staging database.
+
+A successful read-only check leaves the hold intact. Resolve pending work on
+the source installation and disable schedules before taking the frozen snapshot.
+If the report shows unfinished runs, queued work, pending approvals or enabled
+rules, take a new quiescent snapshot and repeat staging. Never discard pending
+decisions just to clear the check.
+
+If only excluded tables or files outside message references need review, inspect
+their contents and preserve anything needed separately. The report supplies a
+`review_id` tied to the transferred records, owner mapping, manifest and reported
+counts. It does not hash the contents of excluded tables. Keep the source frozen.
+Supply `--reviewed "$REVIEW_ID"` alongside `--activate` only after that review.
+For a clean report, run the following without a review ID.
+
+```sh
+agent-service/.venv/bin/python deploy/portable/verify_restore.py \
+  --attachments /private/restored --manifest /private/objects.json --activate
+```
+
+Activation repeats the checks and records the verified owner mapping in the
+database. Use the actual attachment directory mounted by the API. Keep it
+unchanged between verification and startup. Check that the report includes
+`"activated": true` before starting Compose. A changed issuer or subject mapping blocks
+startup. Verify provider login and retain the rollback snapshot. Fresh installs
+without imported data need no activation.

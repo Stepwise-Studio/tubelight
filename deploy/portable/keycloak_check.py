@@ -143,10 +143,10 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
 def exercise(tmp):
     subject = str(uuid.uuid4())
     secret, password = secrets.token_hex(24), secrets.token_hex(24)
-    restored_owner = str(uuid.uuid4())
     generate(tmp / ".env", ISSUER, ISSUER + "/protocol/openid-connect/token/introspect",
-             "companion-test", secret, subject, "tubelight-mobile",
-             restore_map=json.dumps({subject: restored_owner}))
+             "companion-test", secret, subject, "tubelight-mobile")
+    expected_owner = next(line.split("'")[1] for line in (tmp / ".env").read_text().splitlines()
+                          if line.startswith("TL_OWNER="))
     (tmp / "check-realm.json").write_text(json.dumps(realm(subject, secret, password)))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=keycloak", "-addext", "subjectAltName=DNS:keycloak,IP:127.0.0.1",
@@ -197,7 +197,7 @@ services:
             else:
                 raise RuntimeError("Keycloak or API failed readiness")
             owner, project, codes = mobile_login(client, kc, api, password)
-            assert owner["id"] == restored_owner
+            assert owner["id"] == expected_owner
             print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
             for code, replay in [(codes[0], None), (codes[1], codes[0])]:
                 client.cookies.clear()
@@ -230,6 +230,17 @@ services:
             check(first, 401)
             check(second, 200)
             print("PASS: both sessions authenticated, revoked session denied, other session retained")
+        # Exercise the actual image command, including the runtime DB role.
+        compose("stop", "api")
+        compose("exec", "-T", "db", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1",
+                "-c", "update tubelight.restore_state set state='imported' where singleton")
+        blocked = subprocess.run([*command, "-p", compose_project, "--env-file", tmp / ".env",
+                                  "-f", ROOT / "compose.yaml", "-f", tmp / "override.yaml",
+                                  "run", "--rm", "--no-deps", "-T", "api"],
+                                 text=True, capture_output=True, timeout=30, env=env)
+        if blocked.returncode == 0 or "Portable restore incomplete" not in blocked.stderr + blocked.stdout:
+            raise RuntimeError("Portable container failed to enforce restore hold")
+        print("PASS: portable container refused unverified records before API startup")
     finally:
         compose("down", "-v", "--rmi", "local")
 

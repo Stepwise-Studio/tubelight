@@ -84,7 +84,7 @@ def migrate(source, target, owner, *, commit=False):
             db.execute("set local datestyle = 'ISO, YMD'")
             db.execute("set local row_security = off")
             db.execute("set local lock_timeout = '5s'")
-        if not dst.execute("select exists(select from tubelight.migrations where version=7)").fetchone()[0]:
+        if not dst.execute("select exists(select from tubelight.migrations where version=8)").fetchone()[0]:
             raise ValueError("Bootstrap the portable database first")
         if dst.execute("select 1 from pg_namespace where nspname in ('auth','storage','realtime')").fetchone():
             raise ValueError("Refusing hosted destination")
@@ -127,6 +127,9 @@ def migrate(source, target, owner, *, commit=False):
         for table in TABLES:
             if digest(src, table) != digest(dst, table):
                 raise ValueError(f"Record verification failed in {table}")
+        if dst.execute("""update tubelight.restore_state set state='imported'
+                          where singleton and state in ('fresh','waiting')""").rowcount != 1:
+            raise ValueError("Expected an unused restore target")
         if not commit:
             dst.rollback()
 

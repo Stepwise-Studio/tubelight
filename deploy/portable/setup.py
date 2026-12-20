@@ -41,6 +41,8 @@ def generate(path, issuer, endpoint, client, secret, subject, public_client="", 
         **{key: secrets.token_hex(32) for key in (
             "TL_ADMIN_PASSWORD", "TL_RECORDS_PASSWORD", "TL_MEMORY_PASSWORD", "TL_LINK_SECRET")},
     }
+    if restore_map is not None:
+        values["TL_RESTORE_PENDING"] = "1"
     if public_client:
         if (public_client in (client, secret) or len(public_client) > 255
                 or not public_client.isprintable() or any(c.isspace() for c in public_client)):
