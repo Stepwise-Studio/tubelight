@@ -42,6 +42,10 @@ async def test_identity_boundary(configured, change, status, monkeypatch):
         with pytest.raises(HTTPException) as error:
             await auth.current_user("Bearer fixture")
         assert error.value.status_code == status
+        if status == 401:
+            assert error.value.headers == {"WWW-Authenticate": 'Bearer error="invalid_token"'}
+        else:
+            assert not error.value.headers
 
 
 async def test_discovery_only_exposes_public_fields(api, configured, monkeypatch):

@@ -44,3 +44,17 @@ TL_TEST_LOCAL_MODEL=qwen2.5:0.5b agent-service/scripts/check_release.sh
 ```
 
 The default inference endpoint is http://127.0.0.1:11434/v1. Override it with TL_TEST_LOCAL_MODEL_URL for another loopback port. The script provisions disposable databases for pgvector and shared budgets, installs the SQLite checkpoint dependencies in a temporary directory and removes its fixtures on exit. Build the browser image for browser coverage. Check the pytest skip report before counting a release gate as passed. Run the [Keycloak check](../deploy/portable/README.md) separately.
+
+## Companion session checks
+
+Run `python3 app/scripts/check_companion.py` with one unlocked USB device and a signed-in
+`studio.stepwise.tubelight.isolatedcheck` build. The script cold-starts only the isolated
+app twice and checks Inbox → Vault → Inbox each time. It reads accessibility labels
+in memory. It does not check file contents, prove network freshness or sign the user out.
+
+For portable sessions, run the Keycloak rehearsal in [the setup guide](../deploy/portable/README.md).
+The API signals invalid credentials with a bearer challenge. Only the matching current
+session is cleared. A delayed response from an older session, an unrelated 401 or an
+identity provider outage must not invalidate a newer login. Run the companion tests
+with `cd app && node --test tests/*.test.cjs`. Browser return and device recovery
+still require a phone connected to an OIDC installation.

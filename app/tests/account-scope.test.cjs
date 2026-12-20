@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const ts = require('typescript')
 
-function phone(storage, url = 'https://one.test', selected, discover) {
+function phone(storage, url = 'https://one.test', selected, discover, portable) {
   let listener, session, respond = () => Response.json({ message: { id: 'sent' } })
   const requests = []
   const auth = {
@@ -12,7 +12,7 @@ function phone(storage, url = 'https://one.test', selected, discover) {
     async getSession() { return { data: { session } } },
   }
   const modules = {
-    supabase: { auth, selected }, 'server-discovery': { discover },
+    supabase: { auth, selected, portable }, 'server-discovery': { discover },
     'react-native': { AppState: { addEventListener() {} } },
     'app-state': { onReturn() {} }, react: { useSyncExternalStore: (_, get) => get(), useEffect() {} },
     ui: {}, 'expo-crypto': { randomUUID: () => 'one' },
@@ -33,7 +33,7 @@ function phone(storage, url = 'https://one.test', selected, discover) {
       require: path => modules[path.split('/').at(-1)], setTimeout() {}, clearTimeout() {},
       fetch: async (path, init) => { requests.push([path, init.headers.get('Authorization'), init.headers.get('X-Tubelight-Instance')]); return respond() } })
   }
-  return { ...modules.outbox, ...modules['account-scope'], ...modules['offline-list'], ...modules.vault, requests,
+  return { api: modules.api.api, ...modules.outbox, ...modules['account-scope'], ...modules['offline-list'], ...modules.vault, requests,
     respond(fn) { respond = fn },
     login(id) { session = id ? { user: { id }, access_token: id } : null; listener('session', session) },
   }
@@ -150,4 +150,17 @@ test('a replacement at the same URL cannot receive queued messages or the old to
   h.respond(() => Response.json({ message: { id: 'sent' } }))
   await h.flush()
   assert.equal((await h.queuedFor('chat', 'a')).length, 0)
+})
+
+test('only a bearer invalid_token challenge invalidates the requesting session', async () => {
+  const rejected = []
+  const p = phone(new Map(), undefined, undefined, undefined, { invalidate: s => rejected.push(s) })
+  p.login('owner')
+  await tick()
+  for (const [status, challenge] of [[503, ''], [403, ''], [401, 'Basic'], [401, 'Bearer error="invalid_token"']]) {
+    p.respond(() => Response.json({}, { status, headers: { 'WWW-Authenticate': challenge } }))
+    await assert.rejects(p.api('/v1/session'), { status })
+    assert.equal(rejected.length, challenge.startsWith('Bearer') ? 1 : 0)
+  }
+  assert.equal(rejected[0].user.id, 'owner')
 })

@@ -1,4 +1,4 @@
-import { selected, auth } from '@/lib/supabase'
+import { selected, auth, portable } from '@/lib/supabase'
 
 import { discover } from './server-discovery'
 
@@ -55,6 +55,10 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
     throw new ApiError(`Can’t reach the teammate service. Check it’s running and on the same network.${why}`, 0)
   }
   if (!res.ok) {
+    if (portable && data.session && res.status === 401 &&
+        res.headers.get('WWW-Authenticate') === 'Bearer error="invalid_token"') {
+      await portable.invalidate(data.session)
+    }
     const body = await res.json().catch(() => null)
     // FastAPI's validation errors are a list ({loc, msg}): say them, never "[object Object]".
     const detail = Array.isArray(body?.detail)

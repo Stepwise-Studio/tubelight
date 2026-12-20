@@ -127,3 +127,17 @@ test('portable startup isolates legacy reads and never registers hosted token re
   const { error } = await exports.supabase.from('profiles').select('id')
   assert.match(error.message, /Hosted storage unavailable/)
 })
+
+test('a rejected session is forgotten, but stale responses cannot clear a newer login', async () => {
+  const f = fixture()
+  const auth = f.open()
+  await auth.login()
+  const old = (await auth.getSession()).data.session
+  await auth.login()
+  const current = (await auth.getSession()).data.session
+  await auth.invalidate(old)
+  assert.equal((await auth.getSession()).data.session, current)
+  await auth.invalidate(current)
+  assert.equal((await auth.getSession()).data.session, null)
+  assert.equal((await f.open().getSession()).data.session, null)
+})
