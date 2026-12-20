@@ -455,7 +455,7 @@ async def test_a_chat_reply_cut_off_by_a_restart_goes_on_where_it_stopped(env):
     ctx = await runs.load_ctx(run["id"], ivy["owner_id"], thread, "message", None)
     app = graph.build(ctx, memory.checkpointer)
     await app.aupdate_state({"configurable": {"thread_id": thread}},  # the message was in, Ivy was mid-reply
-                            {"messages": [HumanMessage("read the 15 resumes")], "active": ivy["id"], "queue": []},
+                            {"run_id": run["id"], "messages": [HumanMessage("read the 15 resumes")], "active": ivy["id"], "queue": []},
                             as_node="router")
     fake.script = [ai("Read all 15: here are the picks.")]
     await runs.sweep_orphans()
@@ -544,8 +544,158 @@ async def test_a_run_stopped_inside_an_action_is_not_redone(env):
     send = ai(calls=[("GMAIL_SEND_EMAIL", {"to": "a@b.c", "body": "hi"})])
     send.name = "ivy"
     await graph.build(ctx, memory.checkpointer).aupdate_state({"configurable": {"thread_id": thread}},
-                                                              {"messages": [HumanMessage("send it"), send], "active": ivy["id"]},
+                                                              {"run_id": run["id"], "messages": [HumanMessage("send it"), send], "active": ivy["id"]},
                                                               as_node="gate")
     await runs.sweep_orphans()
     await settle()
     assert fdb.rows("runs", id=run["id"])[0]["error"] == "Interrupted by a server restart." and not fake.calls
+
+
+async def test_keyed_direct_message_restarts_between_claim_and_spawn(api, env, monkeypatch):
+    from app import runs
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "Inbox")
+    url = f"/threads/dm:{ivy['id']}/messages"
+    body = {"client_id": "restart-before-spawn", "text": "Read this once"}
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "_spawn", lambda run_id, coro: coro.close())
+        receipt = (await api.post(url, json=body)).json()
+    assert fdb.rows("runs")[0]["dispatch_claim"]
+    fake.script = [ai("Read it.")]
+    await runs.sweep_orphans()
+    await settle()
+    await runs.sweep_orphans()
+    assert (await api.post(url, json=body)).json() == receipt
+    assert len(fake.calls) == 1
+    assert [m["text"] for m in fdb.rows("messages", sender_type="teammate")] == ["Read it."]
+    [run] = fdb.rows("runs")
+    assert run["status"] == "done" and run["dispatch_claim"] is None
+
+
+async def test_keyed_group_restart_at_input_checkpoint(api, env, monkeypatch):
+    from app import db, memory, runs
+    fdb, fake = env
+    dev, tess = teammate(fdb, "dev", "developer"), teammate(fdb, "tess", "tester")
+    thread = "proj:" + project(fdb, [dev, tess])["id"]
+    update = db.update
+
+    async def interrupted(table, match, values):
+        if table == "runs" and values == {"dispatch_claim": None}:
+            return []
+        return await update(table, match, values)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "update", interrupted)
+        result = await api.post(f"/threads/{thread}/messages",
+                                json={"client_id": "group-restart", "text": "@tess check it", "mentions": [tess["id"]]})
+        assert result.status_code == 200
+        await settle()
+    [run] = fdb.rows("runs")
+    assert run["dispatch_claim"] and not fake.calls
+    ctx = await runs.load_ctx(run["id"], run["owner_id"], thread, "message")
+    app = graph.build(ctx, memory.checkpointer)
+    cfg = {"configurable": {"thread_id": thread}}
+    checkpoint = await app.aget_state(cfg)
+    assert checkpoint.next == ("router",) and checkpoint.values["run_id"] == run["id"]
+    fake.script = [plan(("tess", "Check it.")), ai("Checked.")]
+    await runs.sweep_orphans()
+    await settle()
+    assert [m["text"] for m in fdb.rows("messages", sender_type="teammate")] == ["Checked."]
+    assert len([m for m in (await app.aget_state(cfg)).values["messages"] if isinstance(m, HumanMessage)]) == 1
+
+
+async def test_orphan_never_uses_another_runs_checkpoint(env):
+    from app import memory, runs
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "Inbox")
+    thread = f"dm:{ivy['id']}"
+    run = await fdb.insert("runs", {"owner_id": ivy["owner_id"], "thread_id": thread, "trigger": "message",
+                                    "teammate_id": ivy["id"], "status": "running"})
+    ctx = await runs.load_ctx(run["id"], ivy["owner_id"], thread, "message")
+    await graph.build(ctx, memory.checkpointer).aupdate_state(
+        {"configurable": {"thread_id": thread}},
+        {"run_id": "different", "messages": [HumanMessage("another turn")], "active": ivy["id"]}, as_node="router")
+    await runs.sweep_orphans()
+    await settle()
+    assert not fake.calls and fdb.rows("runs")[0]["status"] == "error"
+
+
+async def test_cancel_before_first_instruction_survives_restart(env):
+    from app import runs
+    fdb, fake = env
+    dev = teammate(fdb, "dev", "developer")
+    run = await fdb.insert("runs", {"owner_id": dev["owner_id"], "thread_id": "dm:" + dev["id"],
+                                    "trigger": "message", "teammate_id": dev["id"],
+                                    "status": "running", "dispatch_pending": True})
+    await runs.launch(run["id"], run["owner_id"], run["thread_id"], "Never run",
+                      teammate_id=dev["id"], message_id=run["id"], claim=True)
+    await runs.cancel(run)
+    await runs.sweep_orphans()
+    await settle()
+    [final] = fdb.rows("runs")
+    assert final["status"] == "cancelled" and not final["dispatch_claim"] and not fake.calls
+
+
+async def test_shutdown_during_claim_preserves_message_for_startup(api, env, monkeypatch):
+    from app import runs
+    fdb, fake = env
+    dev = teammate(fdb, "dev", "developer")
+    started = asyncio.Event()
+
+    async def blocked(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "load_ctx", blocked)
+        response = await api.post(f"/threads/dm:{dev['id']}/messages",
+                                  json={"text": "resume me", "client_id": "shutdown"})
+        response.raise_for_status()
+        await asyncio.wait_for(started.wait(), timeout=3)
+        await asyncio.gather(*runs.interrupt_for_shutdown(), return_exceptions=True)
+    [run] = fdb.rows("runs")
+    assert run["status"] == "running" and run["dispatch_claim"]
+    fake.script = [ai("Resumed once.")]
+    await runs.sweep_orphans()
+    await settle()
+    assert len(fake.calls) == 1 and run["status"] == "done"
+
+
+async def test_shutdown_after_reply_before_checkpoint_does_not_repeat(api, env, monkeypatch):
+    from app import db, runs
+    fdb, fake = env
+    dev = teammate(fdb, "dev", "developer")
+    fake.script = [ai("Already sent.")]
+    published = asyncio.Event()
+    insert = db.insert
+
+    async def block_after_publish(table, row, *args, **kwargs):
+        result = await insert(table, row, *args, **kwargs)
+        if table == "messages" and row.get("sender_type") == "teammate":
+            published.set()
+            await asyncio.Event().wait()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "insert", block_after_publish)
+        response = await api.post(f"/threads/dm:{dev['id']}/messages",
+                                  json={"text": "reply once", "client_id": "published"})
+        response.raise_for_status()
+        await asyncio.wait_for(published.wait(), timeout=3)
+        await asyncio.gather(*runs.interrupt_for_shutdown(), return_exceptions=True)
+    await runs.sweep_orphans()
+    await settle()
+    assert fdb.rows("runs")[0]["status"] == "error"
+    assert len(fake.calls) == 1
+    assert [m["text"] for m in fdb.rows("messages", sender_type="teammate")] == ["Already sent."]
+
+
+async def test_shutdown_tracks_every_resume_for_the_same_run():
+    from app import runs
+    for _ in range(2):
+        runs._spawn("shared-run", asyncio.Event().wait())
+    await asyncio.sleep(0)
+    active = runs.interrupt_for_shutdown()
+    await asyncio.gather(*active, return_exceptions=True)
+    assert len(active) == 2 and all(task.cancelled() for task in active)
+    assert "shared-run" not in runs.tasks

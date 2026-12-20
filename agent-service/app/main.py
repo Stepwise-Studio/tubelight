@@ -93,10 +93,9 @@ async def lifespan(_: FastAPI):
                 workers.append(asyncio.create_task(_warm_catalog()))
                 yield
             finally:
-                tasks = [*workers, *runs.tasks.values()]
-                for task in tasks:
+                for task in workers:
                     task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                await asyncio.gather(*workers, *runs.interrupt_for_shutdown(), return_exceptions=True)
                 if browsers:
                     await browser.close_all()
                 await push.shutdown()

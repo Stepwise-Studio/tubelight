@@ -184,7 +184,8 @@ def main():
                   'path',owner_id || '/second.bin')))""")
 
         bootstrap = (HERE / "bootstrap.sql").read_text()
-        for name, path in [("007.sql", ROOT / "agent-service/app/memory_schema.sql"),
+        for name, path in [("009.sql", ROOT / "supabase/migrations/0012_dispatch_checkpoint.sql"),
+                           ("007.sql", ROOT / "agent-service/app/memory_schema.sql"),
                            ("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql"),
                            ("004.sql", ROOT / "supabase/migrations/0009_pending_dispatch.sql"),
                            ("006.sql", ROOT / "supabase/migrations/0011_atomic_project.sql"),

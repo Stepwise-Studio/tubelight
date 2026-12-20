@@ -37,6 +37,7 @@ DELTA_EVERY = 0.12
 
 
 class State(TypedDict, total=False):
+    run_id: str  # the thread checkpoint belongs to this run only
     messages: Annotated[list[AnyMessage], add_messages]
     active: str | None  # teammate id whose turn it is
     queue: list[str]  # teammate ids still to answer (mentions, in order)
@@ -784,6 +785,7 @@ def make_teammate(ctx: RunCtx, tm: dict):
             await db.activity(ctx.owner_id, "event", "email_ignored", run_id=ctx.run_id, thread_id=ctx.thread_id,
                               teammate_id=tm["id"], output={"reason": text[:500]})
         else:
+            ai.response_metadata["tubelight_stream_id"] = stream_id
             await db.broadcast(ctx.thread_id, "done", done)
             await db.insert("messages", {
                 "thread_id": ctx.thread_id, "owner_id": ctx.owner_id, "sender_type": "teammate", "teammate_id": tm["id"],

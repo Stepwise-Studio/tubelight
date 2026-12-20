@@ -237,7 +237,7 @@ def project(fdb: FakeDB, members: list[dict], name: str = "Launch") -> dict:
 
 async def settle() -> None:
     while runs.tasks:
-        await asyncio.gather(*list(runs.tasks.values()), return_exceptions=True)
+        await asyncio.gather(*(task for group in runs.tasks.values() for task in group), return_exceptions=True)
 
 
 @pytest.fixture
