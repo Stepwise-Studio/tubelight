@@ -5,7 +5,7 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import config
+from . import config, memory
 
 
 class InstanceGuard:
@@ -25,6 +25,13 @@ class InstanceGuard:
                     response = JSONResponse(
                         {"detail": "This installation changed. Reconnect from sign-in."},
                         status_code=503, headers={"Cache-Control": "no-store"},
+                    )
+                    return await response(scope, receive, send)
+            if scope["method"] not in {"GET", "HEAD", "OPTIONS"} and memory.db_ok:
+                if not await memory.database_ready():
+                    response = JSONResponse(
+                        {"detail": "Checkpoint storage is unavailable. Retry shortly."},
+                        status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "5"},
                     )
                     return await response(scope, receive, send)
         await self.app(scope, receive, send)

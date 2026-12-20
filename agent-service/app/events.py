@@ -204,9 +204,12 @@ async def tick(now: datetime | None = None) -> None:
 
 
 async def schedule_loop() -> None:
-    from . import repo
+    from . import memory, repo
     n = 0
     while True:
+        if memory.db_ok and not await memory.database_ready():
+            await asyncio.sleep(30)
+            continue
         if n % 20 == 0:  # every 10 minutes: repos whose last check is over 6 hours old look for new commits
             try:
                 await repo.tick()

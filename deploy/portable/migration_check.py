@@ -151,7 +151,13 @@ def check_attachments(source, target, connections):
         review = verify_cli(2, env)["review_id"]
         assert verify_cli(0, env, "--activate", "--reviewed", review)["activated"]
         source("drop table public.unmigrated_sample")
-        assert permitted(api_dsn, mapping, issuer)
+        assert permitted(api_dsn, mapping, issuer, attachments=destination)
+        missing = destination.with_name("missing-restored-attachments")
+        assert not permitted(api_dsn, mapping, issuer, attachments=missing)
+        assert not missing.exists()
+        missing.symlink_to(destination, target_is_directory=True)
+        assert not permitted(api_dsn, mapping, issuer, attachments=missing)
+        missing.unlink()
         assert not permitted(api_dsn, mapping.replace("subject-0", "changed"), issuer)
         assert not permitted(api_dsn, mapping, issuer + "-other")
         verify_cli(1, env, "--activate")

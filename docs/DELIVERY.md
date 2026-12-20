@@ -12,7 +12,9 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Verify keyed dispatch, cancellation, interrupted delivery and storage outage recovery in isolated tests (#46, #48).
 - [x] Exercise Keycloak login, refresh, logout, individual session revocation and single-use recovery codes in a disposable installation.
 - [x] Check schema compatibility and inventory excluded public and langgraph tables before record transfer. Require a staging volume measurement and check attachment capacity separately (#49).
-- [ ] Complete the portable database and storage paths without hosted Supabase dependencies. Exercise cross-owner denial and database loss during live writes.
+- [x] Run portable project writes and private file transfers without hosted Supabase. Two Keycloak owners could retrieve their own same-name files and could not request links for each other’s files or delete a foreign project.
+- [x] Refuse HTTP writes during checkpoint loss and resume after recovery. Verify the failed write left no record. Skip scheduler and memory cycles during outages. Require explicit volatile development mode (#50).
+- [ ] Verify remaining portable data paths, including Vault and background work, against the same ownership and outage requirements. The HTTP probe cannot guarantee completion if storage fails mid-request.
 - [ ] Verify independent setup and account recovery from a clean installation. Preserve owner IDs and require reauthentication and device pairing where trust cannot transfer.
 - [ ] Rehearse complete backup and restore to a separate installation. Reconcile checkpoints, pending jobs, memory, Vault, attachments, secrets and key recovery. Document exclusions and re-enrollment for device and push credentials.
 - [ ] Rehearse a frozen source export, one-client cutover and rollback. Verify only one scheduler runs. Record a separate production migration result before claiming the existing installation has moved.

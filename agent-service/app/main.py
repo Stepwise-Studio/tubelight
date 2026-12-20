@@ -50,6 +50,10 @@ async def _warm_catalog() -> None:
 async def lifespan(_: FastAPI):
     from . import identity
     identity.discovery()  # validate before starting storage or background workers
+    if not config.SUPABASE_DB_URL and not (
+        config.env("TL_DEV_VOLATILE") == "1" and config.env("BACKGROUND") == "0"
+    ):
+        raise RuntimeError("SUPABASE_DB_URL is required. Disposable development requires TL_DEV_VOLATILE=1 and BACKGROUND=0.")
     try:
         await memory.init()
     except Exception:

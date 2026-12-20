@@ -147,7 +147,12 @@ def exercise(tmp):
              "companion-test", secret, subject, "tubelight-mobile")
     expected_owner = next(line.split("'")[1] for line in (tmp / ".env").read_text().splitlines()
                           if line.startswith("TL_OWNER="))
-    (tmp / "check-realm.json").write_text(json.dumps(realm(subject, secret, password)))
+    other_subject, other_owner = str(uuid.uuid4()), str(uuid.uuid4())
+    owners = json.dumps({subject: expected_owner, other_subject: other_owner})
+    fixture = realm(subject, secret, password)
+    fixture["users"].append({**fixture["users"][0], "id": other_subject,
+                             "username": "other", "email": "other@example.org"})
+    (tmp / "check-realm.json").write_text(json.dumps(fixture))
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                     "-subj", "/CN=keycloak", "-addext", "subjectAltName=DNS:keycloak,IP:127.0.0.1",
                     "-keyout", "key.pem", "-out", "cert.pem"], cwd=tmp, check=True, stderr=subprocess.PIPE)
@@ -168,6 +173,7 @@ services:
     volumes: ["{tmp}/cert.pem:/test-ca.pem:ro"]
     environment:
       SSL_CERT_FILE: /test-ca.pem
+      TL_OAUTH_OWNERS: '{owners}'
 """)
     compose_project = "tlcheck" + secrets.token_hex(5)
     command = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]
@@ -207,9 +213,9 @@ services:
             print("PASS: recovery enrollment, single use, replay rejection and stable owner")
             auth = ("companion-test", secret)
 
-            def login():
+            def login(username="owner"):
                 result = client.post(kc + OIDC + "/token", auth=auth, data={
-                    "grant_type": "password", "username": "owner", "password": password})
+                    "grant_type": "password", "username": username, "password": password})
                 return result.raise_for_status().json()
 
             def check(session, expected):
@@ -230,6 +236,46 @@ services:
             check(first, 401)
             check(second, 200)
             print("PASS: both sessions authenticated, revoked session denied, other session retained")
+            def execute(statement):
+                return compose("exec", "-T", "db", "psql", "-U", "postgres", "-XqAt",
+                               "-v", "ON_ERROR_STOP=1", "-c", statement)
+
+            headers = {"Authorization": "Bearer " + second["access_token"]}
+            body = {"name": "Checkpoint outage fixture"}
+            count = "select count(*) from public.projects where name='Checkpoint outage fixture'"
+            assert execute(count) == "0"
+            execute("alter table langgraph.checkpoints rename to offline_fixture")
+            try:
+                assert not client.get(api + "/health").json()["db"]
+                denied = client.post(api + "/v1/projects", headers=headers, json=body)
+                assert denied.status_code == 503 and denied.headers["retry-after"] == "5"
+                assert execute(count) == "0"
+            finally:
+                execute("alter table langgraph.offline_fixture rename to checkpoints")
+            assert client.get(api + "/health").json()["db"]
+            client.post(api + "/v1/projects", headers=headers, json=body).raise_for_status()
+            assert execute(count) == "1"
+            print("PASS: portable API refused writes during checkpoint loss and resumed without restart")
+            execute(f"insert into public.profiles(id,display_name) values ('{other_owner}', 'Other')")
+            other = {"Authorization": "Bearer " + login("other")["access_token"]}
+            assert client.get(api + "/v1/session", headers=other).raise_for_status().json()["id"] == other_owner
+            foreign = client.get(api + "/v1/workspace", headers=other).raise_for_status().json()
+            assert foreign["projects"] == []
+            project_id = execute("select id from public.projects where name='Checkpoint outage fixture'")
+            denied = client.delete(api + "/v1/projects/" + project_id, headers=other)
+            assert denied.status_code == 404 and execute(count) == "1"
+            files = api + "/v1/attachments"
+            for sender, stranger, owner_id in ((headers, other, expected_owner), (other, headers, other_owner)):
+                payload = secrets.token_bytes(256)
+                uploaded = client.post(files, headers=sender, params={"name": "same.bin"},
+                                       content=payload).raise_for_status().json()
+                path = uploaded["path"]
+                assert path.startswith(owner_id + "/")
+                assert client.post(files + "/link", headers=stranger, json={"path": path}).status_code == 404
+                link = client.post(files + "/link", headers=sender, json={"path": path}).raise_for_status().json()
+                assert link["url"].startswith("/v1/attachments/content/")
+                assert client.get(api + link["url"]).raise_for_status().content == payload
+            print("PASS: two OIDC owners isolated projects and same-name private attachments")
         # Exercise the actual image command, including the runtime DB role.
         compose("stop", "api")
         compose("exec", "-T", "db", "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1",

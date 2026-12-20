@@ -106,7 +106,7 @@ cp .env.example .env          # Supabase keys and at least one model key
 curl localhost:8787/health
 ```
 
-Anything optional degrades instead of failing: without `SUPABASE_DB_URL` memory is in-process, without a Composio key there are no app connectors, and without Docker there is no code sandbox.
+The shared service requires `SUPABASE_DB_URL`. For disposable development only, set `TL_DEV_VOLATILE=1` and `BACKGROUND=0` to use in-process checkpoints. App connectors require a Composio key and the code sandbox requires Docker.
 
 App (details in [`app/README.md`](app/README.md)):
 

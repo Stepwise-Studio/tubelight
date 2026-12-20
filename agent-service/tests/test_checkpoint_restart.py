@@ -85,3 +85,37 @@ async def test_reconnect_after_answer_before_resume(api, env, monkeypatch):
         assert fdb.rows("approvals")[0]["resume_action"] is None
         assert [m["text"] for m in fdb.rows("messages", sender_type="user")] == ["Draft a post", "Playful"]
         assert [m["text"] for m in fdb.rows("messages", sender_type="teammate", kind="text")] == ["Going playful."]
+
+
+@pytest.mark.skipif(not os.environ.get("TL_TEST_PG"), reason="needs disposable PostgreSQL")
+async def test_write_gate_recovers_when_checkpoint_table_returns(api, env, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from psycopg import AsyncConnection
+
+    fdb, fake = env
+    dev = teammate(fdb, "dev", "developer")
+    url = f"/threads/dm:{dev['id']}/messages"
+    body = {"client_id": "checkpoint-outage", "text": "deliver once"}
+    async with await AsyncConnection.connect(os.environ["TL_TEST_PG"]) as conn:
+        async with conn.transaction(force_rollback=True):
+            await conn.execute("create schema if not exists langgraph")
+            await conn.execute("create table if not exists langgraph.checkpoints (id int)")
+            await conn.execute("alter table langgraph.checkpoints rename to unavailable_fixture")
+
+            @asynccontextmanager
+            async def connection():
+                async with conn.transaction():
+                    yield conn
+
+            monkeypatch.setattr(memory, "_pool", SimpleNamespace(connection=connection))
+            monkeypatch.setattr(memory, "db_ok", True)
+            response = await api.post(url, json=body)
+            assert response.status_code == 503 and response.headers["retry-after"] == "5"
+            assert not fdb.rows("messages") and not fdb.rows("runs") and not fake.calls
+            assert not (await api.get("/health")).json()["db"]
+            await conn.execute("alter table langgraph.unavailable_fixture rename to checkpoints")
+            fake.script = [ai("Back online.")]
+            (await api.post(url, json=body)).raise_for_status()
+            await settle()
+            assert len(fake.calls) == 1 and len(fdb.rows("runs")) == 1
