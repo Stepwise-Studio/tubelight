@@ -14,10 +14,11 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Check schema compatibility and inventory excluded public and langgraph tables before record transfer. Require a staging volume measurement and check attachment capacity separately (#49).
 - [x] Run portable project writes and private file transfers without hosted Supabase. Two Keycloak owners could retrieve their own same-name files and could not request links for each other’s files or delete a foreign project.
 - [x] Refuse HTTP writes during checkpoint loss and resume after recovery. Verify the failed write left no record. Skip scheduler and memory cycles during outages. Require explicit volatile development mode (#50).
-- [ ] Verify remaining portable data paths, including Vault and background work, against the same ownership and outage requirements. The HTTP probe cannot guarantee completion if storage fails mid-request.
-- [ ] Verify independent setup and account recovery from a clean installation. Preserve owner IDs and require reauthentication and device pairing where trust cannot transfer.
-- [ ] Rehearse complete backup and restore to a separate installation. Reconcile checkpoints, pending jobs, memory, Vault, attachments, secrets and key recovery. Document exclusions and re-enrollment for device and push credentials.
-- [ ] Rehearse a frozen source export, one-client cutover and rollback. Verify only one scheduler runs. Record a separate production migration result before claiming the existing installation has moved.
+- [x] Verify two authenticated Vault owners with same-name files, denied foreign deletion, separate listings and byte-for-byte recovery (#52).
+- [x] Rehearse a stopped portable database and data volume backup, fresh-container restore on independent volumes and rollback. Reject live backup and altered settings. Verify a pending approval, waiting run, checkpoint row, memory entity, original signed links and one scheduler lock on each active installation. Back up the restored volumes again.
+- [ ] Verify Vault consistency when a write fails between file publication and metadata persistence. Exercise interrupted background work across that boundary.
+- [ ] Verify independent operator setup and account recovery on another host. The Compose test retains the Keycloak realm. Test provider backup and reauthentication plus device and push re-enrollment separately.
+- [ ] Rehearse a complete frozen hosted export and one-client switch, including records outside the allowlist and external secrets. The [cold backup](../deploy/portable/README.md#cold-backup-and-rollback-for-the-portable-installation) covers portable installations only. Record a separate production result before claiming the live installation has moved.
 
 ## Priority 1 verification
 

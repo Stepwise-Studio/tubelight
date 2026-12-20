@@ -242,3 +242,66 @@ unchanged between verification and startup. Check that the report includes
 `"activated": true` before starting Compose. A changed issuer or subject mapping blocks
 startup. Verify provider login and retain the rollback snapshot. Fresh installs
 without imported data need no activation.
+
+## Cold backup and rollback for the portable installation
+
+Use this for the standard Compose layout on the same CPU architecture with the
+same release and pinned PostgreSQL image. For a hosted export use the records
+migration above. The backup includes both named volumes and the private settings
+file. PostgreSQL roles, checkpoints, pending work and memory travel with the
+database. Vault, attachments and workspaces travel with the data volume.
+External identity provider state, host configuration, external secret stores and
+files mounted outside those volumes need separate backups.
+
+**Treat the entire directory as a credential.** Use an encrypted local filesystem
+with enough free space for the uncompressed volumes and a second restored copy.
+The archive is plaintext. Keep the manifest digest separately in trusted storage.
+Checksums detect corruption but cannot authenticate a replacement archive.
+Only restore trusted backups. Never commit these files.
+
+Run from this directory with Python 3.11 or later. Set PROJECT to the original
+Compose project name from `docker compose ls`. Use the exact effective settings
+file, including owner mappings and signing keys. Remove environment overrides.
+Drain requests, pause external triggers, reconcile pending actions, prevent
+automatic restarts and keep all writers stopped during the copy. Leave the
+stopped containers available so the tool can identify their actual mounts.
+
+```sh
+export PROJECT=portable
+export SNAPSHOT=/private/tubelight-snapshot
+export RECOVERED=/private/tubelight-recovered
+docker compose -p "$PROJECT" stop api records db
+python3 cold_backup.py backup "$PROJECT" .env "$SNAPSHOT"
+sha256sum "$SNAPSHOT/manifest.json"
+```
+
+Transfer the snapshot privately. Verify the trusted manifest digest before
+restoring. Use a new output directory. The tool verifies each file before
+creating new Docker volumes and compares extracted files with their archives.
+It leaves the original volumes untouched. The generated override selects the
+new external volumes. Keep using that override for the restored installation.
+
+```sh
+python3 cold_backup.py restore "$PROJECT" "$SNAPSHOT" "$RECOVERED"
+docker compose -p "$PROJECT" --env-file "$RECOVERED/.env" -f compose.yaml \
+  -f "$RECOVERED/restore.yaml" up -d --force-recreate --wait api
+```
+
+Keep the old host offline. The scheduler lock protects one database only.
+Startup may resume queued work. Keep outbound integrations isolated during
+validation. Sign in with one client, verify owner identity, pending approvals,
+memory, Vault downloads and attachment bytes before admitting other clients.
+Revoke old identity sessions and reauthenticate after a trust change. Remove
+stale runner pairings and push registrations and enroll those devices again.
+A physical backup preserves those records and restoring it can revive old grants.
+
+To roll back before accepting new writes, stop the recovered stack, then start
+the original project with its original settings and volumes. If either side
+accepted new work, reconcile the differences before switching. Never use
+`down -v` to switch installations.
+
+```sh
+docker compose -p "$PROJECT" --env-file "$RECOVERED/.env" -f compose.yaml \
+  -f "$RECOVERED/restore.yaml" stop api records db
+docker compose -p "$PROJECT" up -d --force-recreate --wait api
+```
