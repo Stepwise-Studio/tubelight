@@ -56,13 +56,19 @@ export function ChatsSheet({ open: shown, onClose, teammateId, threadId, name }:
   const rename = (t: Thread) => { setValue(t.title ?? ''); setRenaming(t) }
   const remove = async (t: Thread) => {
     if (!await confirm({ title: 'Delete this chat?', body: `“${chatTitle(t)}” and its messages are deleted. ${name} keeps what it learned in memory.`, confirmLabel: 'Delete chat', destructive: true })) return
+    try { await ws.deleteChat(t.id) }
+    catch (e) { toast({ title: 'Unable to delete chat', body: (e as Error).message, tone: 'error' }); return }
     if (t.id === threadId) open(chats.find((x) => x.id !== t.id)?.id ?? `dm:${teammateId}`)
-    await ws.deleteChat(t.id)
     toast({ title: 'Chat deleted' })
   }
 
   if (renaming) {
-    const save = async () => { await ws.renameChat(renaming.id, value.trim()); haptic.success(); setRenaming(null) }
+    const save = async () => {
+      try { await ws.renameChat(renaming.id, value.trim()) }
+      catch (e) { toast({ title: 'Unable to rename chat', body: (e as Error).message, tone: 'error' }); return }
+      haptic.success()
+      setRenaming(null)
+    }
     return (
       <Sheet open={shown} onClose={close} title="Rename chat">
         <View style={{ paddingHorizontal: 20, paddingBottom: 16, gap: 14 }}>

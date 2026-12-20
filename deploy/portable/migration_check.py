@@ -85,6 +85,7 @@ def main():
         bootstrap = (HERE / "bootstrap.sql").read_text()
         for name, path in [("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql"),
                            ("004.sql", ROOT / "supabase/migrations/0009_pending_dispatch.sql"),
+                           ("006.sql", ROOT / "supabase/migrations/0011_atomic_project.sql"),
                            ("005.sql", ROOT / "supabase/migrations/0010_approval_handoff.sql")]:
             bootstrap = bootstrap.replace(r"\ir " + name, path.read_text())
         owner = fixture["OWNERS"][0]
@@ -110,6 +111,29 @@ def main():
                 raise RuntimeError(f"Mismatch in {table}")
             count += len(original.splitlines())
         check_attachments(source, target)
+        target(f"""
+        begin;
+        set role tl_records;
+        do $$
+        declare
+          member uuid := (select id from teammates where owner_id = '{owner}' limit 1);
+          result jsonb;
+          before_count integer := (select count(*) from projects);
+        begin
+          result := create_workspace_project('{owner}', 'Denied', '', '#123456', null,
+              array[member, (select id from teammates where owner_id <> '{owner}' limit 1)]);
+          if result is not null or (select count(*) from projects) <> before_count then
+            raise exception 'Cross-owner creation was not rejected atomically';
+          end if;
+          result := create_workspace_project('{owner}', 'Valid', '', '#123456', null, array[member]);
+          if result is null or not exists(select from project_members where project_id=(result->>'id')::uuid
+              and teammate_id=member and owner_id='{owner}') or not exists(
+              select from threads where id='proj:' || (result->>'id') and owner_id='{owner}') then
+            raise exception 'Missing project, membership or thread';
+          end if;
+        end $$;
+        rollback;
+        """)
         print(f"Verified {count} rows in {len(TABLES)} tables after bootstrap replay without hosted schemas")
 
 
