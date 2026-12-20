@@ -16,6 +16,7 @@ import { AutomationRows } from '@/components/automation-rows'
 import { RepoPicker, repoStatusLine, useRepoKnowledge } from '@/components/repo-picker'
 import { ScreenHeader } from '@/components/screen-header'
 import { api, BASE as AGENT_URL } from '@/lib/api'
+import { tubelightV1 } from '@/lib/tubelight-v1'
 import { COLORS } from '@/lib/catalog'
 import { useAutomations } from '@/lib/automations'
 import { supabase } from '@/lib/supabase'
@@ -78,8 +79,8 @@ function Settings({ p }: { p: Project }) {
       destructive: true,
     })
     if (!ok) return
-    const { error } = await supabase.from('projects').delete().eq('id', p.id)
-    if (error) { toast({ title: 'Unable to delete the project', body: 'Check your connection and try again.', tone: 'error' }); return }
+    try { await tubelightV1(api).delete_project(p.id) }
+    catch { toast({ title: 'Unable to delete the project', body: 'Check your connection and try again.', tone: 'error' }); return }
     await ws.refresh()
     router.dismissTo('/')
     toast({ title: `${p.name} was deleted` })
@@ -200,10 +201,11 @@ function Details({ p }: { p: Project }) {
     setErrors(e)
     if (Object.keys(e).length) return
     setSaving(true)
-    const { error } = await supabase.from('projects')
-      .update({ name: name.trim(), description: description.trim(), color, icon, updated_at: new Date().toISOString() })
-      .eq('id', p.id)
-    if (!error) await ws.refresh()
+    let error = false
+    try {
+      await tubelightV1(api).update_project(p.id, { name: name.trim(), description: description.trim(), color, icon })
+      await ws.refresh()
+    } catch { error = true }
     setSaving(false)
     if (error) toast({ title: 'Unable to save the project', body: 'Check your connection and try again.', tone: 'error' })
     else { haptic.success(); toast({ title: 'Project saved', tone: 'success' }) }
@@ -236,14 +238,13 @@ function Members({ p, members }: { p: Project; members: Teammate[] }) {
   const removeMember = async (t: Teammate) => {
     const ok = await confirm({ title: `Remove ${t.name} from ${p.name}?`, body: `${t.name} stops seeing this chat. Their DMs and memory stay.`, confirmLabel: 'Remove from project' })
     if (!ok) return
-    const { error } = await supabase.from('project_members').delete().eq('project_id', p.id).eq('teammate_id', t.id)
-    if (error) toast({ title: `Unable to remove ${t.name}`, tone: 'error', body: 'Check your connection and try again.' })
-    else await ws.refresh()
+    try { await tubelightV1(api).remove_project_member(p.id, t.id); await ws.refresh() }
+    catch { toast({ title: `Unable to remove ${t.name}`, tone: 'error', body: 'Check your connection and try again.' }) }
   }
 
   const addPicked = async () => {
-    const { error } = await supabase.from('project_members').insert([...picked].map((teammate_id) => ({ project_id: p.id, teammate_id })))
-    if (error) { toast({ title: 'Unable to add members', body: 'Check your connection and try again.', tone: 'error' }); return }
+    try { await tubelightV1(api).add_project_members(p.id, { teammate_ids: [...picked] }) }
+    catch { toast({ title: 'Unable to add members', body: 'Check your connection and try again.', tone: 'error' }); return }
     haptic.success()
     await ws.refresh()
     setAdding(false)

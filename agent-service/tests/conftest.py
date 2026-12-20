@@ -70,8 +70,16 @@ class FakeDB:
         self.tables.setdefault(table, []).append(row)
         return dict(row)
 
-    async def insert_many(self, table: str, rows: list[dict]) -> list[dict]:
-        return [await self.insert(table, row) for row in rows]
+    async def insert_many(self, table: str, rows: list[dict], *, ignore_duplicates: bool = False) -> list[dict]:
+        inserted = []
+        for row in rows:
+            duplicate = table == "project_members" and any(
+                existing.get("project_id") == row.get("project_id") and
+                existing.get("teammate_id") == row.get("teammate_id") for existing in self.tables.get(table, []))
+            if ignore_duplicates and duplicate:
+                continue
+            inserted.append(await self.insert(table, row))
+        return inserted
 
     async def rpc(self, function: str, args: dict) -> dict:
         if function != "enqueue_message_run":
