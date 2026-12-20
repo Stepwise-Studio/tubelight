@@ -2,6 +2,7 @@ name: Core checks
 on:
   pull_request:
     paths:
+      - 'app/**'
       - 'agent-service/**'
       - 'modules/**'
       - 'supabase/migrations/**'
@@ -28,9 +29,25 @@ jobs:
       - name: Verify API contracts, dispatch and approvals
         working-directory: agent-service
         run: |
-          python -m pytest -q tests/test_client_contract.py tests/test_message_retries.py tests/test_runs.py tests/test_approval_race.py
+          python -m pytest -q tests/test_identity.py tests/test_client_contract.py tests/test_message_retries.py tests/test_runs.py tests/test_approval_race.py
           python -m scripts.stage_contract
       - name: Rehearse migration into a disposable database
         run: python deploy/portable/migration_check.py
       - name: Verify public PKCE and session revocation with Keycloak
         run: python deploy/portable/keycloak_check.py
+  companion:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: node --test tests/*.test.cjs
+      - run: npx tsc --noEmit

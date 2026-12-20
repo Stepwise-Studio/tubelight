@@ -101,7 +101,8 @@ async def resolve(settings: Provider, token: str) -> dict[str, str]:
             and isinstance(exp, int) and exp > time.time()
             and str(claims.get("token_type", "")).lower() == "bearer"
             and isinstance(claims.get("scope"), str) and "tubelight" in claims["scope"].split()):
-        raise HTTPException(401, "Your session is invalid or expired.")
+        raise HTTPException(401, "Your session is invalid or expired.",
+                            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'})
     if subject not in settings.owners:
         raise HTTPException(403, "This account has no workspace here.")
     return {"id": settings.owners[subject]}

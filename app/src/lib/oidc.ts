@@ -84,7 +84,17 @@ export function portableSession(server: Server) {
     }
     return { data: { session }, error: null }
   }
+  async function clearSession() {
+    ++generation
+    signedOut = true
+    publish('SIGNED_OUT', null)
+    await SecureStore.deleteItemAsync(key)
+  }
   return {
+    async invalidate(rejected: Session) {
+      // A slow response from before a refresh must never clear a new login.
+      if (session === rejected) await clearSession()
+    },
     async login() {
       const version = ++generation
       const info = await metadata(server)
@@ -106,11 +116,8 @@ export function portableSession(server: Server) {
       return { data: { subscription: { unsubscribe: () => { listeners.delete(listener) } } } }
     },
     async signOut() {
-      ++generation
-      signedOut = true
       const token = saved()?.refresh
-      publish('SIGNED_OUT', null)
-      await SecureStore.deleteItemAsync(key)
+      await clearSession()
       if (token) void metadata(server).then(async info => {
         if (info.revocationEndpoint) await revokeAsync({ clientId, token, tokenTypeHint: TokenTypeHint.RefreshToken }, info)
       }).catch(() => {})

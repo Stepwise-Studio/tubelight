@@ -100,7 +100,9 @@ def mobile_login(client, kc, api, password):
     assert client.get(api + "/v1/session", headers=headers).json() == owner
     client.post(kc + OIDC + "/revoke", data={"client_id": config["client_id"],
                 "token_type_hint": "refresh_token", "token": refreshed["refresh_token"]}).raise_for_status()
-    assert client.get(api + "/v1/session", headers=headers).status_code == 401
+    rejected = client.get(api + "/v1/session", headers=headers)
+    assert rejected.status_code == 401
+    assert rejected.headers.get("www-authenticate") == 'Bearer error="invalid_token"'
     print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
 
 
