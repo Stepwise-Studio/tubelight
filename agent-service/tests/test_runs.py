@@ -699,3 +699,41 @@ async def test_shutdown_tracks_every_resume_for_the_same_run():
     await asyncio.gather(*active, return_exceptions=True)
     assert len(active) == 2 and all(task.cancelled() for task in active)
     assert "shared-run" not in runs.tasks
+
+
+async def test_recovery_reads_short_pages_before_mutating_queues(env, monkeypatch):
+    from app import runs, db
+    fdb, _ = env
+    for ident in ("c", "b", "a"):
+        await fdb.insert("approvals", {"id": ident, "run_id": ident, "resume_action": "answer",
+                                       "decided_at": "1" if ident == "c" else "2"})
+
+    async def capped(table, params):
+        return await fdb.select(table, {**params, "limit": "1"})
+
+    recovered = AsyncMock()
+    monkeypatch.setattr(db, "select", capped)
+    monkeypatch.setattr(runs, "_recover_approval", recovered)
+    await runs.sweep_orphans()
+    assert [call.args[0]["id"] for call in recovered.await_args_list] == ["c", "a", "b"]
+
+
+async def test_failed_message_lookup_preserves_pending_dispatch_for_next_startup(api, env, monkeypatch):
+    import pytest
+    from app import db, runs
+    fdb, fake = env
+    dev = teammate(fdb, "dev", "developer")
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "dispatch", AsyncMock())
+        response = await api.post(f"/threads/dm:{dev['id']}/messages",
+                                  json={"text": "recover", "client_id": "outage"})
+        response.raise_for_status()
+        patch.setattr(db, "one", AsyncMock(side_effect=db.DBError("offline")))
+        with pytest.raises(db.DBError, match="offline"):
+            await runs.sweep_orphans()
+    [run] = fdb.rows("runs")
+    assert run["status"] == "running" and run["dispatch_pending"]
+    fake.script = [ai("Recovered.")]
+    await runs.sweep_orphans()
+    await settle()
+    assert len(fake.calls) == 1 and fdb.rows("runs")[0]["status"] == "done"

@@ -14,7 +14,7 @@ import httpx
 from scripts.restore_drill import BOOT, IMAGE, OWNERS, ROOT, SEED, docker
 
 
-async def exercise(base):
+async def exercise(base, pg):
     from app import db, main, runs
     from app.auth import current_user
 
@@ -72,7 +72,24 @@ async def exercise(base):
             assert not (await db.one("runs", key))["dispatch_pending"]
             token = (await db.one("runs", key))["dispatch_claim"]
             assert token
-            await runs.sweep_orphans()
+            # Break the lookup after the claim is reopened, then restart recovery.
+            def execute(statement):
+                docker("exec", pg, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", statement)
+
+            execute("revoke select on public.messages from fixture")
+            try:
+                await runs.sweep_orphans()
+            except db.DBError as exc:
+                assert "permission denied" in str(exc), exc
+            else:
+                raise AssertionError("Startup accepted an unreadable message queue")
+            finally:
+                execute("grant select on public.messages to fixture")
+            assert len(launched) == 2
+            assert (await db.one("runs", key))["status"] == "running"
+            with patch.object(runs, "_RECOVERY_PAGE", 1):
+                await runs.sweep_orphans()
+            assert all(launched.count(reply.json()["run_id"]) == 2 for reply in (responses[0], pending))
             replacement = (await db.one("runs", key))["dispatch_claim"]
             assert replacement and replacement != token
             assert not await db.update("runs", {**key, "dispatch_claim": "eq." + token},
@@ -124,7 +141,7 @@ def main():
             time.sleep(.25)
         else:
             raise RuntimeError("Disposable PostgREST did not start")
-        asyncio.run(exercise(base.removesuffix("/rest/v1")))
+        asyncio.run(exercise(base.removesuffix("/rest/v1"), pg))
         subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_checkpoint_restart.py", "tests/test_background.py"],
                        env={**os.environ, "TL_TEST_PG": f"host={socket} user=postgres dbname=postgres"},
                        cwd=ROOT / "agent-service", check=True)
