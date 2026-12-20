@@ -28,7 +28,7 @@ import { useConnections } from '@/lib/catalog'
 import { useFocusLater } from '@/lib/focus'
 import { useSession } from '@/lib/session'
 import { setGarageTone, useGarageTone, type GarageTone } from '@/lib/garage-tone'
-import { supabase } from '@/lib/supabase'
+import { auth, portable, supabase } from '@/lib/supabase'
 import type { MemoryOverview, Profile } from '@/lib/types'
 import { isPhone, useWorkspace } from '@/lib/workspace'
 import { useTheme, type ThemePreference } from '@/theme'
@@ -47,14 +47,14 @@ export default function ProfileScreen() {
 
   const signOut = async () => {
     if (!(await confirm({ title: 'Sign out?', body: 'This phone stops getting notifications until you sign in again.', confirmLabel: 'Sign out' }))) return
-    for (const key of [TOKEN_KEY, FCM_KEY]) {
+    if (!portable) for (const key of [TOKEN_KEY, FCM_KEY]) {
       const token = await AsyncStorage.getItem(key).catch(() => null)
       if (token) {
         await supabase.from('push_tokens').delete().eq('token', token)
         await AsyncStorage.removeItem(key).catch(() => {})
       }
     }
-    await supabase.auth.signOut()
+    await auth.signOut()
   }
 
   return (
@@ -80,8 +80,7 @@ export default function ProfileScreen() {
           <PhoneRow />
         </Group>
         <Group title="Preferences">
-          <PushSection />
-          <Divider />
+          {!portable && <><PushSection /><Divider /></>}
           <Appearance />
           <GarageLook />
           <ImageModel />
@@ -125,7 +124,7 @@ function Hero() {
   useEffect(() => {
     identities().then((ids) => { const x = ids.find((i) => i.provider === 'google'); if (x) setG(x) }, () => {})
     // The session cached on the phone carries the metadata from sign-in time; the server has what you picked since.
-    supabase.auth.getUser().then(({ data }) => {
+    auth.getUser().then(({ data }) => {
       const m = data.user?.user_metadata
       if (m) setLook({ banner: m.banner as string | undefined, avatar_path: (m.avatar_path as string | undefined) ?? null })
     }, () => {})
@@ -135,6 +134,7 @@ function Hero() {
   /** Banner, dither and your own photo live on the account (auth metadata), so every phone shows the same. */
   const change = (next: Partial<Look>) => {
     setLook((l) => ({ ...l, ...next }))
+    if (portable) return
     supabase.auth.updateUser({ data: next }).then(({ error }) => {
       if (error) toast({ title: 'Unable to save that', body: 'Check your connection and try again.', tone: 'error' })
     })
@@ -217,16 +217,16 @@ function EditProfile({ open, onClose, profile, name, picture, google, look, onLo
   return (
     <Sheet open={open} onClose={() => { saveName(); onClose() }} title="Edit profile">
       <View style={{ gap: 22, paddingBottom: 8, paddingHorizontal: 16 }}>
-        <View style={{ alignItems: 'center', gap: 12 }}>
+        {!portable && <View style={{ alignItems: 'center', gap: 12 }}>
           <View style={{ opacity: uploading ? 0.5 : 1 }}><Face uri={picture} size={88} /></View>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <Button label={uploading ? 'Uploading…' : 'Change photo'} size="sm" variant="soft" onPress={pickPhoto} disabled={uploading} />
             {!!look.avatar_path && google && <Button label="Use Google photo" size="sm" variant="ghost" onPress={() => onLook({ avatar_path: null })} />}
           </View>
-        </View>
+        </View>}
         <TextField label="Name" value={value} onChangeText={setDraft} onBlur={saveName} onSubmitEditing={saveName} returnKeyType="done"
           hint="Teammates call you this." maxLength={40} autoCapitalize="words" />
-        <View style={{ gap: 10 }}>
+        {!portable && <View style={{ gap: 10 }}>
           <Text variant="label" color="ink2">Banner</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
             {BANNERS.map((b) => {
@@ -239,7 +239,7 @@ function EditProfile({ open, onClose, profile, name, picture, google, look, onLo
               )
             })}
           </ScrollView>
-        </View>
+        </View>}
       </View>
     </Sheet>
   )
@@ -431,7 +431,7 @@ function PushSection() {
         haptic.success()
         setOn(true)
       } else {
-        for (const key of [TOKEN_KEY, FCM_KEY]) {
+        if (!portable) for (const key of [TOKEN_KEY, FCM_KEY]) {
           const token = await AsyncStorage.getItem(key)
           if (token) await supabase.from('push_tokens').delete().eq('token', token)
           await AsyncStorage.removeItem(key)

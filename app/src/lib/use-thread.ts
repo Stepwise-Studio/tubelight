@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, api } from '@/lib/api'
 import { messagePage, PAGE } from '@/lib/history'
 import { syncNotifications } from '@/lib/phone'
-import { supabase } from '@/lib/supabase'
+import { auth, portable, supabase } from '@/lib/supabase'
 import { accountKey } from './account-scope'
 import * as outbox from '@/lib/outbox'
 import { liveChannel } from '@/lib/realtime'
@@ -196,9 +196,9 @@ export function useThread(threadId: string, ownerId: string | undefined) {
     let cancelled = false
     let leave: (() => void) | null = null
     ;(async () => {
-      const { data } = await supabase.auth.getSession()
+      const { data } = await auth.getSession()
       if (cancelled) return
-      if (data.session) await supabase.realtime.setAuth(data.session.access_token)
+      if (!portable && data.session) await supabase.realtime.setAuth(data.session.access_token)
       if (cancelled) return
       leave = joinThread(threadId, {
         status: (s) => {

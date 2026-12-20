@@ -1,4 +1,4 @@
-import { selected, supabase } from '@/lib/supabase'
+import { selected, auth } from '@/lib/supabase'
 
 import { discover } from './server-discovery'
 
@@ -24,7 +24,7 @@ async function verifyInstallation() {
 /** For native players that fetch by URL themselves (voice replies). */
 export async function authHeaders(): Promise<Record<string, string>> {
   await verifyInstallation()
-  const { data } = await supabase.auth.getSession()
+  const { data } = await auth.getSession()
   const headers: Record<string, string> = {}
   if (selected) headers['X-Tubelight-Instance'] = selected.id
   if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`
@@ -38,7 +38,7 @@ export class ApiError extends Error {
 /** Calls agent-service as the signed-in user. Throws ApiError with a human-readable message. */
 export async function api<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}, expectedOwner?: string): Promise<T> {
   await verifyInstallation()
-  const { data } = await supabase.auth.getSession()
+  const { data } = await auth.getSession()
   if (expectedOwner !== undefined && (!expectedOwner || data.session?.user.id !== expectedOwner)) {
     throw new ApiError('The signed-in account changed.', 401)
   }

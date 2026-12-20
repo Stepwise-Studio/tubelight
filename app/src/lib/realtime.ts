@@ -1,7 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js'
 import { AppState } from 'react-native'
 
-import { supabase } from './supabase'
+import { portable, supabase } from './supabase'
 
 /**
  * A realtime channel that heals itself. Supabase closes a channel when its login token expires (a phone asleep for
@@ -10,6 +10,13 @@ import { supabase } from './supabase'
  * whatever was missed (`first` is the initial join).
  */
 export function liveChannel(make: () => RealtimeChannel, onJoin: (first: boolean) => void) {
+  if (portable) {
+    // Reconcile snapshots on foreground until cursor replay is available.
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') onJoin(false)
+    })
+    return { channel: null, stop: () => subscription.remove() }
+  }
   let cur: RealtimeChannel | null = null
   let stopped = false
   let first = true

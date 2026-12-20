@@ -33,44 +33,51 @@ export function portableSession(server: Server) {
   let session: Session | null = null
   let loading: Promise<void> | undefined
   let generation = 0
+  let signedOut = false
   const listeners = new Set<(event: AuthChangeEvent, value: Session | null) => void>()
   function publish(event: AuthChangeEvent, value: Session | null) {
     session = value
     listeners.forEach(listener => listener(event, value))
   }
-  async function accept(tokens: TokenResponse, version: number, oldRefresh?: string) {
+  async function accept(tokens: TokenResponse, version: number, previous?: { refresh: string; id: string }) {
     const response = await fetch(server.origin + '/v1/session', { credentials: 'omit', redirect: 'error',
       headers: { Authorization: 'Bearer ' + tokens.accessToken, 'X-Tubelight-Instance': server.id } })
     if (!response.ok || response.redirected) throw new Error('This account cannot access this server.')
     const { id } = await response.json()
     if (typeof id !== 'string' || !id) throw new Error('The server didn’t return an account.')
     if (version !== generation) return
-    const refresh = tokens.refreshToken ?? oldRefresh
+    if (previous && previous.id !== id) throw new Error('The linked account changed. Sign in again.')
+    const refresh = tokens.refreshToken ?? previous?.refresh
     if (refresh) SecureStore.setItem(key, JSON.stringify({ binding, refresh, id }))
     else await SecureStore.deleteItemAsync(key)
     if (version !== generation) return
     const ttl = tokens.expiresIn ?? 300
+    signedOut = false
     publish('SIGNED_IN', { access_token: tokens.accessToken, token_type: 'bearer', expires_in: ttl,
       expires_at: tokens.issuedAt + ttl, refresh_token: '',
       user: { id, app_metadata: {}, user_metadata: {}, aud: server.oidc!.clientId, created_at: '' } })
   }
   function saved() {
     const raw = SecureStore.getItem(key)
-    const item = raw && JSON.parse(raw)
-    return item?.binding === binding ? item.refresh as string : undefined
+    if (!raw) return
+    let item
+    try { item = JSON.parse(raw) } catch { return }
+    return item?.binding === binding && typeof item.refresh === 'string' && typeof item.id === 'string'
+      ? { refresh: item.refresh, id: item.id } : undefined
   }
   async function restore(version: number) {
     try {
-      const refreshToken = saved()
-      if (!refreshToken) return
+      const previous = saved()
+      if (!previous) return
       const info = await metadata(server)
       if (version !== generation) return
-      await accept(await refreshAsync({ clientId, refreshToken }, info), version, refreshToken)
+      await accept(await refreshAsync({ clientId, refreshToken: previous.refresh }, info), version, previous)
     } catch {
       if (version === generation && session) publish('SIGNED_OUT', null)
     }
   }
   async function getSession() {
+    if (signedOut) return { data: { session: null }, error: null }
     if (!session || (session.expires_at ?? 0) <= Date.now() / 1000 + 30) {
       loading ??= restore(generation).finally(() => { loading = undefined })
       await loading
@@ -96,18 +103,18 @@ export function portableSession(server: Server) {
     onAuthStateChange(listener: (event: AuthChangeEvent, value: Session | null) => void) {
       listeners.add(listener)
       void getSession().then(() => { if (listeners.has(listener)) listener('INITIAL_SESSION', session) })
-      return { data: { subscription: { unsubscribe: () => listeners.delete(listener) } } }
+      return { data: { subscription: { unsubscribe: () => { listeners.delete(listener) } } } }
     },
     async signOut() {
       ++generation
-      const token = saved()
-      await SecureStore.deleteItemAsync(key)
+      signedOut = true
+      const token = saved()?.refresh
       publish('SIGNED_OUT', null)
+      await SecureStore.deleteItemAsync(key)
       if (token) void metadata(server).then(async info => {
         if (info.revocationEndpoint) await revokeAsync({ clientId, token, tokenTypeHint: TokenTypeHint.RefreshToken }, info)
       }).catch(() => {})
       return { error: null }
     },
-    async updateUser() { return { data: { user: null }, error: new Error('Manage this account with your sign-in provider.') } },
   }
 }

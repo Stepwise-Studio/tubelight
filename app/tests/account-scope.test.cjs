@@ -12,7 +12,7 @@ function phone(storage, url = 'https://one.test', selected, discover) {
     async getSession() { return { data: { session } } },
   }
   const modules = {
-    supabase: { supabase: { auth }, selected }, 'server-discovery': { discover },
+    supabase: { auth, selected }, 'server-discovery': { discover },
     'react-native': { AppState: { addEventListener() {} } },
     'app-state': { onReturn() {} }, react: { useSyncExternalStore: (_, get) => get(), useEffect() {} },
     ui: {}, 'expo-crypto': { randomUUID: () => 'one' },

@@ -14,7 +14,7 @@ function history(response, rows = []) {
   query.data = rows
   const context = { exports: {}, Headers, __DEV__: false, process: { env: {} },
     fetch: async (path, init) => { requests.push(init); paths.push(path); return response },
-    require: name => name === '@/lib/api' ? api : name === './tubelight-v1' ? client : { supabase: query } }
+    require: name => name === '@/lib/api' ? api : name === './tubelight-v1' ? client : { supabase: query, auth: query.auth } }
   query.auth = { getSession: async () => ({ data: { session: null } }) }
   function load(file) {
     const source = fs.readFileSync(require.resolve('../src/lib/' + file + '.ts'), 'utf8')

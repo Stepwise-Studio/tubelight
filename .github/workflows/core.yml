@@ -32,3 +32,5 @@ jobs:
           python -m scripts.stage_contract
       - name: Rehearse migration into a disposable database
         run: python deploy/portable/migration_check.py
+      - name: Verify public PKCE and session revocation with Keycloak
+        run: python deploy/portable/keycloak_check.py

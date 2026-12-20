@@ -1,4 +1,4 @@
-import { selected, supabase } from './supabase'
+import { selected, auth } from './supabase'
 
 // The hosted client currently identifies an installation by the configured API
 // and auth origin. Include both so even a shared login service cannot mix queues.
@@ -19,7 +19,7 @@ export function onAccountChange(listener: (account: Account | null) => void) {
   if (current) listener(current)
 }
 
-supabase.auth.onAuthStateChange((_, session) => {
+auth.onAuthStateChange((_, session) => {
   const owner = session?.user.id
   if (owner === current?.owner) return
   current = owner ? { owner } : null

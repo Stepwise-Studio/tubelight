@@ -3,7 +3,7 @@ import * as DocumentPicker from 'expo-document-picker'
 import * as ImagePicker from 'expo-image-picker'
 
 import { api, ApiError, BASE } from './api'
-import { supabase } from './supabase'
+import { auth, supabase } from './supabase'
 import type { Attachment } from './types'
 
 /** A file picked in the composer: local until uploaded, then `path` is set. */
@@ -48,7 +48,7 @@ function legacy(e: unknown) {
 
 /** The pre-v1 fallback is only available when the server lacks the route. */
 export async function upload(d: Draft): Promise<Attachment> {
-  const { data } = await supabase.auth.getSession()
+  const { data } = await auth.getSession()
   const uid = data.session?.user.id
   if (!uid) throw new Error('Sign in again to attach files.')
   const body = await (await fetch(d.uri)).arrayBuffer()
