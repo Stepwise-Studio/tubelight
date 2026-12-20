@@ -514,6 +514,51 @@
         ]
       }
     },
+    "/v1/session": {
+      "get": {
+        "description": "Resolve the provider subject to the stable Tubelight workspace owner.",
+        "operationId": "session_identity_v1_session_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Session Identity V1 Session Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Identity"
+      }
+    },
     "/v1/threads/{thread_id}/approvals": {
       "get": {
         "operationId": "thread_approvals_v1_threads__thread_id__approvals_get",

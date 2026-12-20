@@ -71,3 +71,18 @@ def test_discovery_publishable_key_is_explicit(monkeypatch):
         identity.discovery()
     monkeypatch.setenv("TL_PUBLISHABLE_KEY", "sb_publishable_fixture")
     assert identity.discovery()["auth"]["public_key"] == "sb_publishable_fixture"
+
+
+async def test_mobile_discovery_and_owner(api, configured, monkeypatch):
+    monkeypatch.setenv("TL_OAUTH_PUBLIC_CLIENT_ID", "tubelight-mobile")
+    data = (await api.get("/v1/instance")).json()["auth"]
+    assert data == dict(mode="introspection", issuer=configured["iss"], audience="api",
+                        client_id="tubelight-mobile", scope="openid tubelight")
+    assert (await api.get("/v1/session")).json() == {"id": OWNER}
+
+
+@pytest.mark.parametrize("bad", ["private-client", "test-only", "two words", "a" * 256])
+def test_never_advertise_confidential_client(configured, monkeypatch, bad):
+    monkeypatch.setenv("TL_OAUTH_PUBLIC_CLIENT_ID", bad)
+    with pytest.raises(ValueError, match="separate public"):
+        identity.discovery()

@@ -11,7 +11,7 @@ async function verifyInstallation() {
   const server = selected
   if (!server) return
   verification ??= discover(server.origin).then(current => {
-    if (current.id !== server.id || current.authUrl !== server.authUrl) {
+    if (current.id !== server.id || current.authUrl !== server.authUrl || current.oidc?.clientId !== server.oidc?.clientId) {
       throw new Error('The installation at this address changed. Reconnect from sign-in.')
     }
   }).catch(error => {

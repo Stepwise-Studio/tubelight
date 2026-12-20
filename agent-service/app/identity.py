@@ -64,11 +64,18 @@ def discovery() -> dict:
         if not public_key.startswith("sb_publishable_") or public_key == config.SUPABASE_SERVICE_ROLE_KEY:
             raise ValueError("Use a Supabase publishable key for discovery")
         public_auth.update(url=config.SUPABASE_URL, public_key=public_key)
+    if settings:
+        public_auth = {"mode": "introspection", "issuer": settings.issuer, "audience": settings.audience}
+        mobile = config.env("TL_OAUTH_PUBLIC_CLIENT_ID")
+        if mobile:
+            if (mobile in (settings.client, settings.secret) or len(mobile) > 255
+                    or not mobile.isprintable() or any(c.isspace() for c in mobile)):
+                raise ValueError("Configure a separate public companion client")
+            public_auth.update(client_id=mobile, scope="openid tubelight")
     return {
         "instance_id": str(UUID(instance)) if instance else None,
         "api_versions": [1],
-        "auth": {"mode": "introspection", "issuer": settings.issuer, "audience": settings.audience}
-                if settings else public_auth,
+        "auth": public_auth,
     }
 
 

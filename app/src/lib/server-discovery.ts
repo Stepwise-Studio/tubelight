@@ -1,4 +1,4 @@
-export type Server = { origin: string; id: string; authUrl: string; publicKey: string }
+export type Server = { origin: string; id: string; authUrl: string; publicKey: string; oidc?: { clientId: string; scope: string } }
 
 function origin(value: string) {
   let url: URL
@@ -28,6 +28,16 @@ export async function discover(address: string): Promise<Server> {
   }
   if (typeof info.instance_id !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(info.instance_id)) {
     throw new Error('Ask the server owner to configure an installation ID.')
+  }
+  if (info.auth?.mode === 'introspection' && info.auth.client_id) {
+    const { issuer, client_id: clientId, scope } = info.auth
+    if (typeof issuer !== 'string' || typeof clientId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(clientId)
+      || scope !== 'openid tubelight') throw new Error('Check the server’s mobile sign-in settings.')
+    const url = new URL(issuer)
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || issuer !== url.href.replace(/\/$/, '')) {
+      throw new Error('Sign-in requires an HTTPS issuer without credentials, query or fragment.')
+    }
+    return { origin: base, id: info.instance_id, authUrl: issuer, publicKey: '', oidc: { clientId, scope } }
   }
   if (info.auth?.mode !== 'supabase' || typeof info.auth.url !== 'string' ||
       typeof info.auth.public_key !== 'string' || !info.auth.public_key || info.auth.public_key.length > 1400) {
