@@ -15,7 +15,7 @@ function setup(response, changeAccount = false) {
     }) },
   }
   const context = { Headers, __DEV__: false, process: { env: {} },
-    require: name => name === './api' ? api : { supabase },
+    require: name => name === './api' ? api : { supabase, auth: supabase.auth },
     fetch: async (path, init) => {
       if (path === 'file:///draft') {
         if (changeAccount) uid = 'bob'

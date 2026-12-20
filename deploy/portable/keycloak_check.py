@@ -98,8 +98,8 @@ def mobile_login(client, kc, api, password):
         "client_id": config["client_id"], "refresh_token": tokens["refresh_token"]}).raise_for_status().json()
     headers["Authorization"] = "Bearer " + refreshed["access_token"]
     assert client.get(api + "/v1/session", headers=headers).json() == owner
-    client.post(kc + OIDC + "/logout", data={"client_id": config["client_id"],
-                "refresh_token": refreshed["refresh_token"]}).raise_for_status()
+    client.post(kc + OIDC + "/revoke", data={"client_id": config["client_id"],
+                "token_type_hint": "refresh_token", "token": refreshed["refresh_token"]}).raise_for_status()
     assert client.get(api + "/v1/session", headers=headers).status_code == 401
     print("PASS: public PKCE sign-in, workspace identity, refresh and logout")
 

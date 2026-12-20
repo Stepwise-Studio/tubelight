@@ -15,8 +15,7 @@ import { ArrowLeft01Icon, Cancel01Icon, Key01Icon, Logout01Icon, SquareLock02Ico
 
 import { AgentCursor, type Cursor } from '@/components/agent-cursor'
 import { ScreenHeader } from '@/components/screen-header'
-import { BASE, api } from '@/lib/api'
-import { supabase } from '@/lib/supabase'
+import { BASE, api, authHeaders } from '@/lib/api'
 import { useWorkspace } from '@/lib/workspace'
 import { radius, type as typeScale, useTheme } from '@/theme'
 import { Button, Chip, Icon, IconButton, Segment, Skeleton, Squircle, Text, confirm, haptic, toast } from '@/ui'
@@ -90,11 +89,12 @@ export default function BrowserScreen() {
     let alive = true
     let retry: ReturnType<typeof setTimeout> | undefined
     const open = async () => {
-      const { data } = await supabase.auth.getSession()
-      if (!alive) return
+      const headers = await authHeaders().catch(() => null)
+      if (alive && !headers?.Authorization) setProblem('Reconnect to your server to use the browser.')
+      if (!alive || !headers?.Authorization) return
       // React Native's WebSocket takes headers as a third argument (Android/iOS), so the token never goes in the URL.
       const Socket = WebSocket as unknown as new (url: string, protocols?: string[] | null, opts?: { headers: Record<string, string> }) => WebSocket
-      const sock = new Socket(`${BASE.replace(/^http/, 'ws')}/browser/live`, null, { headers: { Authorization: `Bearer ${data.session?.access_token ?? ''}` } })
+      const sock = new Socket(`${BASE.replace(/^http/, 'ws')}/browser/live`, null, { headers })
       link.ws = sock
       sock.onmessage = (e) => {
         const m = JSON.parse(String(e.data))

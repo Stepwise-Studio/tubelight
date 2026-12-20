@@ -3,11 +3,12 @@
 // along whichever phone you sign in from.
 import * as WebBrowser from 'expo-web-browser'
 
-import { supabase } from '@/lib/supabase'
+import { portable, supabase } from '@/lib/supabase'
 
 const redirectTo = 'tubelight://auth'
 
 export async function google(link = false): Promise<boolean> {
+  if (portable) throw new Error('Use your server to sign in.')
   const { data, error } = link
     ? await supabase.auth.linkIdentity({ provider: 'google', options: { redirectTo, skipBrowserRedirect: true } })
     : await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo, skipBrowserRedirect: true, queryParams: { prompt: 'select_account' } } })
@@ -30,6 +31,7 @@ export async function google(link = false): Promise<boolean> {
 
 /** How you can sign in to this account (Google), with the name and picture it carries. */
 export async function identities() {
+  if (portable) return []
   const { data } = await supabase.auth.getUserIdentities()
   return (data?.identities ?? []).map((i) => {
     const d = i.identity_data ?? {}

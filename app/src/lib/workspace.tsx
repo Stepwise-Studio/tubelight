@@ -9,7 +9,7 @@ import { markThreadRead } from './history'
 import { onReturn } from './app-state'
 import * as outbox from './outbox'
 import { liveChannel } from './realtime'
-import { supabase } from '@/lib/supabase'
+import { portable, supabase } from '@/lib/supabase'
 import type { Approval, Message, Project, ProjectMember, Run, Teammate, Thread } from '@/lib/types'
 
 export type Preview = Pick<Message, 'id' | 'thread_id' | 'sender_type' | 'teammate_id' | 'text' | 'kind' | 'created_at'>
@@ -144,7 +144,7 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
   useEffect(() => {
     if (!userId) return
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
-    supabase.auth.getUser().then(({ data }) => {
+    if (!portable) supabase.auth.getUser().then(({ data }) => {
       if (timezone && data.user && data.user.user_metadata?.timezone !== timezone) supabase.auth.updateUser({ data: { timezone } })
     }).catch(() => {})
   }, [userId])

@@ -40,9 +40,21 @@ loads the workspace with both tokens, logs out one session and requires an immed
 its volumes on exit. Docker may retain downloaded images and build cache.
 
 The realm permits direct password grants only to automate the disposable test.
-Do not import this realm into a deployment. Production device sign-in still needs
-a public client using authorization code with PKCE. This check covers the server
-introspection path, not Android sign-in or account recovery.
+Do not import this realm into a deployment. The check also exercises a separate
+public client through authorization code exchange, refresh and refresh-token
+revocation. It does not drive the Android browser or test account recovery.
+
+For Android, register a separate public client with standard flow enabled,
+PKCE S256 required and the exact redirect URI `tubelight://oidc`. Allow the
+`openid tubelight` scopes. Enter its ID at the Android prompt in setup.py.
+Keep the confidential client secret on the server. The issuer and its discovery,
+authorization, token and revocation endpoints must share an HTTPS origin.
+
+On the phone choose **Use another server**, enter the HTTPS service address,
+confirm the installation and choose **Sign in with your server**. Verify that
+the expected workspace loads, reopen the app and sign out. Check the other
+device still has access. Offline sign-out clears local credentials but cannot
+guarantee remote revocation. Revoke the session in Keycloak if needed.
 
 For a custom Keycloak realm, ensure the subject and audience protocol mappers
 include their claims in introspection. The fixture explicitly adds both to the

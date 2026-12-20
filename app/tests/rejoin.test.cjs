@@ -18,7 +18,7 @@ test('rejoin drops interrupted streams and replays live edits over a delayed sna
     },
     history: { messagePage() { const p = Promise.withResolvers(); requests.push(p); return p.promise } },
     api: { api: async () => ({ approvals: [{ id: 'a', status: 'pending' }] }) },
-    supabase: { supabase: { auth: { getSession: async () => ({ data: {} }) }, channel: () => channel } },
+    supabase: { auth: { getSession: async () => ({ data: {} }) }, supabase: { channel: () => channel } },
     realtime: { liveChannel(make, cb) { make(); join = cb; return {} } },
     outbox: { flush() {} },
   }

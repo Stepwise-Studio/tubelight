@@ -1,5 +1,4 @@
-// Sign in: Google only. Everything (chats, teammates, memory, to-dos, vault) belongs to the account, so the same
-// Google account on any phone brings it all back.
+import { portable } from '@/lib/supabase'
 import { useState } from 'react'
 import { Platform, ScrollView, View } from 'react-native'
 import Animated, { FadeIn } from 'react-native-reanimated'
@@ -17,7 +16,7 @@ export default function SignIn() {
   const { c } = useTheme()
   const insets = useSafeAreaInsets()
   const [notice, setNotice] = useState<string | null>(null)
-  const [googling, setGoogling] = useState(false)
+  const [opening, setOpening] = useState(false)
   const [editing, setEditing] = useState(false)
   const [address, setAddress] = useState(selected?.origin ?? '')
   const [candidate, setCandidate] = useState<Server | null>(null)
@@ -31,16 +30,18 @@ export default function SignIn() {
     } catch (e) { setNotice((e as Error).message) }
     finally { setBusy(false) }
   }
-  const withGoogle = async () => {
+  const label = portable ? 'Sign in with your server' : 'Continue with Google'
+  const signIn = async () => {
     haptic.tap()
-    setGoogling(true)
+    setOpening(true)
     setNotice(null)
     try {
-      await google()
+      if (portable) await portable.login()
+      else await google()
     } catch (e) {
       setNotice((e as Error).message)
     } finally {
-      setGoogling(false)
+      setOpening(false)
     }
   }
 
@@ -73,12 +74,12 @@ export default function SignIn() {
         <Rise index={1}>
           <Text variant="body" color="ink3" style={{ marginTop: 6, marginBottom: 28 }}>Your teammates are where you left them.</Text>
         </Rise>
-        <Press radius={16} onPress={withGoogle} disabled={googling} accessibilityLabel="Continue with Google"
+        <Press radius={16} onPress={signIn} disabled={opening} accessibilityLabel={label}
           style={{ height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, borderWidth: 1, borderColor: c.edge, backgroundColor: c.panel }}>
-          <GoogleMark />
-          <Text variant="bodyMedium">{googling ? 'Opening Google…' : 'Continue with Google'}</Text>
+          {!portable && <GoogleMark />}
+          <Text variant="bodyMedium">{opening ? 'Opening…' : label}</Text>
         </Press>
-        {Platform.OS !== 'web' && <Press disabled={googling} onPress={() => { setEditing(true); setNotice(null) }}
+        {Platform.OS !== 'web' && <Press disabled={opening} onPress={() => { setEditing(true); setNotice(null) }}
           style={{ minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
           <Text variant="body" color="ink2">{selected ? 'Change server · ' + selected.origin : 'Use another server'}</Text>
         </Press>}

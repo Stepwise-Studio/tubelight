@@ -28,7 +28,7 @@ import { ago, clock, whenLabel } from '@/lib/format'
 import { onReturn } from '@/lib/app-state'
 import { useGarageTone, type GarageTone } from '@/lib/garage-tone'
 import { liveChannel } from '@/lib/realtime'
-import { supabase } from '@/lib/supabase'
+import { auth, supabase } from '@/lib/supabase'
 import { dueLabel, isoDay, useFollowups, useTodos, type Followup, type Todo } from '@/lib/tasks'
 import type { Activity, Approval, Run, Teammate } from '@/lib/types'
 import { useWorkspace } from '@/lib/workspace'
@@ -190,10 +190,10 @@ export default function GarageTab() {
   }, [loadReceipts, scheme, past]))
 
   useEffect(() => {
-    supabase.from('profiles').select('display_name').single().then(({ data }) => {
-      const n = (data as { display_name?: string } | null)?.display_name
+    api<{ display_name?: string }>('/v1/profile').catch(() => null).then(data => {
+      const n = data?.display_name
       if (n) setName(n.split(' ')[0])
-      else supabase.auth.getSession().then(({ data: s }) => {
+      else auth.getSession().then(({ data: s }) => {
         const m = s.session?.user.user_metadata
         const g = (m?.full_name ?? m?.name) as string | undefined
         if (g) setName(g.split(' ')[0])
