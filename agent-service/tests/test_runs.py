@@ -507,6 +507,31 @@ async def test_privileged_approval_is_not_replayed_after_restart(env, monkeypatc
     assert fdb.rows("runs", id="r")[0]["status"] == "error"
 
 
+async def test_approval_recovery_failure_does_not_abort_other_decisions(env, monkeypatch):
+    from datetime import UTC, datetime
+    from app import db, runs
+    from tests.conftest import OWNER
+    fdb, _ = env
+    for ident in ("bad", "good"):
+        await fdb.insert("runs", {"id": ident, "owner_id": OWNER, "thread_id": "t", "trigger": "message",
+                                   "status": "running", "teammate_id": None})
+        await fdb.insert("approvals", {"id": ident, "owner_id": OWNER, "thread_id": "t", "run_id": ident,
+            "status": "approved", "tool_name": "send_email", "draft": {}, "resume_action": "approve",
+            "decided_at": datetime.now(UTC).isoformat()})
+    real_one = db.one
+    async def one(table, params):
+        if table == "runs" and params.get("id") == "eq.bad":
+            raise RuntimeError("temporary failure")
+        return await real_one(table, params)
+    monkeypatch.setattr(db, "one", one)
+    resume = AsyncMock()
+    monkeypatch.setattr(runs, "resume", resume)
+    await runs.sweep_orphans()
+    assert resume.await_count == 1 and resume.await_args.args[0]["id"] == "good"
+    assert fdb.rows("approvals", id="bad")[0]["resume_action"] == "approve"
+    assert fdb.rows("runs", id="bad")[0]["status"] == "running"
+
+
 async def test_a_run_stopped_inside_an_action_is_not_redone(env):
     from datetime import UTC, datetime
     from app import memory, runs
