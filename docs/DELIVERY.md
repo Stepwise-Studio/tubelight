@@ -4,6 +4,21 @@ Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table bel
 
 Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
 
+## Priority 1 progress — open
+
+Passing CI verifies specific scenarios. Keep this priority open until each remaining
+item has evidence. Work in order and preserve the running installation.
+
+- [x] Verify keyed dispatch, cancellation, interrupted delivery and storage outage recovery in isolated tests (#46, #48).
+- [x] Exercise Keycloak login, refresh, logout, individual session revocation and single-use recovery codes in a disposable installation.
+- [x] Check schema compatibility and inventory excluded public and langgraph tables before record transfer. Require a staging volume measurement and check attachment capacity separately (#49).
+- [x] Run portable project writes and private file transfers without hosted Supabase. Two Keycloak owners could retrieve their own same-name files and could not request links for each other’s files or delete a foreign project.
+- [x] Refuse HTTP writes during checkpoint loss and resume after recovery. Verify the failed write left no record. Skip scheduler and memory cycles during outages. Require explicit volatile development mode (#50).
+- [ ] Verify remaining portable data paths, including Vault and background work, against the same ownership and outage requirements. The HTTP probe cannot guarantee completion if storage fails mid-request.
+- [ ] Verify independent setup and account recovery from a clean installation. Preserve owner IDs and require reauthentication and device pairing where trust cannot transfer.
+- [ ] Rehearse complete backup and restore to a separate installation. Reconcile checkpoints, pending jobs, memory, Vault, attachments, secrets and key recovery. Document exclusions and re-enrollment for device and push credentials.
+- [ ] Rehearse a frozen source export, one-client cutover and rollback. Verify only one scheduler runs. Record a separate production migration result before claiming the existing installation has moved.
+
 ## Priority 1 verification
 
 Run `bash agent-service/scripts/check_core.sh` from the repository root with the

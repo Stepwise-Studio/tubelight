@@ -845,6 +845,8 @@ async def loop() -> None:
     names: dict[str, str] = {}
     while True:
         await asyncio.sleep(30)
+        if memory.db_ok and not await memory.database_ready():
+            continue
         try:
             async with _pool.connection() as conn:  # one worker across processes (laptop and server never both run)
                 got = (await (await conn.execute("select pg_try_advisory_lock(7203) as ok")).fetchone())["ok"]

@@ -90,3 +90,42 @@ async def test_monitor_detects_released_session_lock(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await worker
         assert polls == 2
+
+
+@pytest.mark.parametrize("opt_in,background", [("0", "0"), ("1", "1"), ("1", "0")])
+async def test_volatile_service_requires_explicit_development_and_no_workers(offline, monkeypatch, opt_in, background):
+    monkeypatch.setattr(main.config, "SUPABASE_DB_URL", "")
+    monkeypatch.setenv("TL_DEV_VOLATILE", opt_in)
+    monkeypatch.setenv("BACKGROUND", background)
+    if (opt_in, background) == ("1", "0"):
+        async with main.lifespan(main.app):
+            main.memory.init.assert_awaited_once()
+    else:
+        with pytest.raises(RuntimeError, match="SUPABASE_DB_URL"):
+            async with main.lifespan(main.app):
+                pytest.fail("unexpected volatile startup")
+        main.memory.init.assert_not_awaited()
+    main.runs.sweep_orphans.assert_not_awaited()
+
+
+@pytest.mark.parametrize("worker", ["schedule", "memory"])
+async def test_background_cycle_pauses_during_checkpoint_outage(monkeypatch, worker):
+    from app import events, mem, memory, repo
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(memory, "db_ok", True)
+    probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(memory, "database_ready", probe)
+    monkeypatch.setattr(repo, "tick", AsyncMock())
+    monkeypatch.setattr(events, "tick", AsyncMock())
+    pool = AsyncMock()
+    monkeypatch.setattr(mem, "_pool", pool)
+    sleeps = [asyncio.CancelledError()] if worker == "schedule" else [None, asyncio.CancelledError()]
+    module = events if worker == "schedule" else mem
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=AsyncMock(side_effect=sleeps)))
+    with pytest.raises(asyncio.CancelledError):
+        await (events.schedule_loop() if worker == "schedule" else mem.loop())
+    probe.assert_awaited_once()
+    repo.tick.assert_not_awaited()
+    events.tick.assert_not_awaited()
+    pool.connection.assert_not_called()

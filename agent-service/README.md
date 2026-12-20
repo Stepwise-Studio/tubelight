@@ -19,7 +19,7 @@ SSE4.2 (NumPy won't load), set `EMBEDDINGS=cloudflare` to embed with Workers AI 
 
 ## Run
 
-When `SUPABASE_DB_URL` is set, checkpoint storage must initialize before the service starts. If startup fails, restore database connectivity and verify migrations before restarting. Leave the URL empty only for disposable development sessions. In that mode, checkpoints and store data disappear on restart.
+When `SUPABASE_DB_URL` is set, checkpoint storage must initialize before the service starts. If startup fails, restore database connectivity and verify migrations before restarting. If the live checkpoint probe fails, HTTP writes return 503 and scheduled and memory workers skip new cycles until recovery. Reads remain available where possible. Leave the URL empty only for disposable development sessions with both `TL_DEV_VOLATILE=1` and `BACKGROUND=0`. In that mode, checkpoints and store data disappear on restart.
 
 ```bash
 .venv/bin/uvicorn app.main:app --port 8787
@@ -30,7 +30,7 @@ Everything optional degrades instead of failing:
 
 | Missing | Effect |
 |---|---|
-| `SUPABASE_DB_URL` | in-memory checkpointer + store (`db:false`), lost on restart |
+| `SUPABASE_DB_URL` | startup refused unless explicitly configured for disposable development |
 | `COMPOSIO_API_KEY` | `composio:false`; `/connections` lists the 4 toolkits as `unavailable`; no connector tools |
 | Docker | `docker:false`; developer/tester get no sandbox tools and their prompt says so |
 
