@@ -6,6 +6,8 @@ from weakref import WeakSet, WeakValueDictionary
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
+import psycopg
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
@@ -116,16 +118,35 @@ async def _resumable(run: dict[str, Any]) -> bool:
     return True
 
 
+_RECOVERY_PAGE = 200
+_STORAGE_ERRORS = (db.DBError, httpx.TransportError, psycopg.OperationalError)
+
+
+async def _recovery_rows(table: str, filters: dict[str, str], timestamp: str) -> list[dict[str, Any]]:
+    """Read both queues before mutating either. PostgREST can cap even an explicit limit."""
+    rows = []
+    params = {**filters, "order": "id.asc", "limit": str(_RECOVERY_PAGE)}
+    while page := await db.select(table, params):
+        if rows and page[0]["id"] <= rows[-1]["id"]:
+            raise db.DBError("Recovery cursor did not advance")
+        rows.extend(page)
+        params["id"] = f"gt.{page[-1]['id']}"
+    rows.sort(key=lambda row: (row.get(timestamp) or "", row["id"]))
+    return rows
+
+
 async def sweep_orphans() -> None:
     """Runs still marked running at startup died with the previous process. A recent chat request goes on where it
     stopped (two of Ivy's replies died in deploys, 2026-10-29); the rest are closed out."""
-    orphaned = await db.select("runs", {"status": "eq.running", "order": "started_at.asc,id.asc"})
-    queued = await db.select("approvals", {"resume_action": "not.is.null", "order": "decided_at.asc"})
+    orphaned = await _recovery_rows("runs", {"status": "eq.running"}, "started_at")
+    queued = await _recovery_rows("approvals", {"resume_action": "not.is.null"}, "decided_at")
     recovering = set()
     for card in queued:
         recovering.add(card["run_id"])
         try:
             await _recover_approval(card)
+        except _STORAGE_ERRORS:
+            raise  # Fail startup so the next owner can retry the durable decision.
         except Exception:
             # Keep the durable decision queued for the next restart; never let
             # orphan recovery execute or close this run after a failed check.
@@ -157,6 +178,9 @@ async def sweep_orphans() -> None:
                 log.info("resuming run %s after a restart", run["id"])
                 _spawn(run["id"], _execute(run["id"], run["owner_id"], run["thread_id"], run["trigger"], None))
                 continue
+        except _STORAGE_ERRORS:
+            # A failed lookup is not evidence that a message or checkpoint is missing.
+            raise
         except Exception:
             log.exception("could not check run %s for resuming", run["id"])
             if run.get("dispatch_claim") and not run.get("dispatch_pending"):

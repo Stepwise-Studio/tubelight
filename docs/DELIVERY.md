@@ -4,6 +4,23 @@ Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table bel
 
 Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
 
+## Priority 1 verification
+
+Run `bash agent-service/scripts/check_core.sh` from the repository root with the
+service virtual environment activated, Docker Compose and OpenSSL installed.
+CI runs this same command. A failed check keeps the priority open.
+
+| Requirement | Evidence |
+|---|---|
+| Durable dispatch and interruption | Concurrent keyed sends produce one run. A disposable PostgREST role loses message access during startup. Recovery stops, then drains both runs after access returns with a one-row page size. Separate PostgreSQL saver connections exercise checkpoint and answer recovery with a scripted model. |
+| Owner boundaries | The API rejects foreign thread access. Migration rejects cross-owner references and verifies profile mappings. |
+| Authentication and recovery | A disposable Keycloak installation exercises PKCE, refresh, revocation of one session while another stays active, logout and single-use recovery codes. |
+| Database migration and rollback | The restore drill compares two owners and detects corruption. Portable migration checks rollback, committed import, attachment integrity and startup refusal before verification. |
+
+These checks use isolated fixtures. They do not authorize production cutover or
+prove Android browser handoff. On a storage outage during startup, restore access
+and restart the background owner. Do not manually clear pending claims.
+
 ## Changes since the baseline
 
 - [OAuth introspection](../agent-service/app/identity.py) is an optional backend validation path for an existing identity provider with explicit subject-to-owner mappings. Supabase remains the default. This does not provision an identity provider or replace Android login, recovery or the database ownership model.
