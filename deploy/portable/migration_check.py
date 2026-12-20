@@ -1,5 +1,7 @@
 """Migrate a synthetic hosted fixture into a fresh portable DB, with no live endpoints."""
 import ast
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from runpy import run_path
@@ -40,28 +42,35 @@ def cluster():
 
 def check_attachments(source, target):
     store = run_path(str(ROOT / "agent-service/tubelight_storage/__init__.py"))
-    paths = "select owner_id, meta->'attachments'->0->>'path' from public.messages order by owner_id"
+    paths = """select distinct owner_id, item->>'path' from public.messages
+               cross join lateral jsonb_array_elements(meta->'attachments') item order by 1, 2"""
     with TemporaryDirectory() as tmp:
         root = Path(tmp) / "source"
         destination = Path(tmp) / "portable"
         manifest = {}
         for row in source(paths).splitlines():
             owner, key = row.split("|")
-            if key != owner + "/same.txt":
+            if key not in (owner + "/same.txt", owner + "/second.bin"):
                 raise RuntimeError("Unexpected source attachment key")
-            data = f"attachment for {owner}".encode()
+            data = f"attachment for {key}".encode()
             manifest[key] = (len(data), fixture["digest"](data))
             (root / owner).mkdir(parents=True, exist_ok=True)
             store["publish"](store["object_path"](root, key), data)
-        for key, metadata in manifest.items():
-            data = store["read_verified"](store["object_path"](root, key), *metadata)
-            path = store["object_path"](destination, key)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            store["publish"](path, data)
+        owners = Path(tmp) / "owners"
+        owners.write_text(target("select id from public.profiles order by id"))
+
+        def run(operation, directory, *extra):
+            subprocess.run([sys.executable, "-m", "tubelight_storage.transfer", operation, directory,
+                            Path(tmp) / "manifest.json", "--owners", owners, *extra],
+                           cwd=ROOT / "agent-service", check=True)
+
+        run("inventory", root)
+        run("copy", root, "--destination", destination)
+        run("verify", destination)
         for row in target(paths).splitlines():
             owner, key = row.split("|")
             data = store["read_verified"](store["object_path"](destination, key), *manifest.pop(key))
-            if data != f"attachment for {owner}".encode():
+            if not key.startswith(owner + "/") or data != f"attachment for {key}".encode():
                 raise RuntimeError("Owner attachment mismatch")
         if manifest:
             raise RuntimeError("Missing attachment references")
@@ -81,6 +90,9 @@ def main():
         for owner in fixture["OWNERS"]:
             source(f"insert into auth.users values ('{owner}','fixture@example.invalid','{{}}')")
         source(fixture["SEED"])
+        source("""update messages set meta = jsonb_set(meta, '{attachments}',
+                  (meta->'attachments') || jsonb_build_array(jsonb_build_object(
+                  'path',owner_id || '/second.bin')))""")
 
         bootstrap = (HERE / "bootstrap.sql").read_text()
         for name, path in [("001.sql", HERE / "001.sql"), ("002.sql", ROOT / "supabase/migrations/0007_device_pairings.sql"), ("003.sql", ROOT / "supabase/migrations/0008_atomic_message_runs.sql"),
