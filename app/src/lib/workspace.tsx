@@ -249,24 +249,19 @@ export function WorkspaceProvider({ userId, children }: { userId: string | null;
     .sort((a, b) => Date.parse(b.last_message_at ?? b.created_at) - Date.parse(a.last_message_at ?? a.created_at))
   /** A new chat with a teammate, beside the main one. Resolves to its id (or throws). */
   const newChat = async (teammateId: string) => {
-    const row: Thread = {
-      id: `dm:${teammateId}:${Math.random().toString(36).slice(2, 10)}`, title: null, owner_id: userId!, kind: 'dm',
-      teammate_id: teammateId, project_id: null, last_message_at: null, last_read_at: new Date().toISOString(), created_at: new Date().toISOString(),
-    }
-    const { error } = await supabase.from('threads').insert(row)
-    if (error) throw new Error(error.message)
+    const row = await tubelightV1(api).create_thread({ teammate_id: teammateId, suffix: Math.random().toString(36).slice(2, 10) }) as Thread
     setThreads((l) => (l.some((x) => x.id === row.id) ? l : [...l, row]))
     return row.id
   }
   const renameChat = async (threadId: string, title: string) => {
-    setThreads((l) => l.map((x) => (x.id === threadId ? { ...x, title: title || null } : x)))
-    await supabase.from('threads').update({ title: title || null }).eq('id', threadId)
+    const row = await tubelightV1(api).rename_thread(threadId, { title: title || null }) as Thread
+    setThreads((l) => l.map((x) => (x.id === threadId ? { ...x, title: row.title } : x)))
   }
   /** Extra chats only: the main chat is where calls, automations and the phone post. */
   const deleteChat = async (threadId: string) => {
     if (!isExtraChat(threadId)) return
+    await tubelightV1(api).delete_thread(threadId)
     setThreads((l) => l.filter((x) => x.id !== threadId))
-    await supabase.from('threads').delete().eq('id', threadId)
   }
   const isWorking = (teammateId: string) => liveRuns.some((r) => r.teammate_id === teammateId && r.status === 'running')
   const isThreadLive = (threadId: string) => liveRuns.some((r) => r.thread_id === threadId)

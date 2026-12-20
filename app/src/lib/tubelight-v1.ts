@@ -12,6 +12,8 @@ export type ProjectOut = { id: string; owner_id: string; name: string; descripti
 export type ProjectUpdate = { name?: string | null; description?: string | null; color?: string | null; icon?: string | null }
 export type ReadThrough = { through: string }
 export type RedeemRequest = { code: string; device_id: string; device_name?: string }
+export type ThreadCreate = { teammate_id: string; suffix: string }
+export type ThreadTitle = { title?: string | null }
 export type ValidationError = { loc: (string | number)[]; msg: string; type: string; input?: unknown; ctx?: Record<string, unknown> }
 
 export function tubelightV1(request: Transport) {
@@ -56,6 +58,15 @@ export function tubelightV1(request: Transport) {
     },
     session_identity() {
       return request<Record<string, unknown>>(`/v1/session`, { method: 'GET' })
+    },
+    create_thread<T = unknown>(json: ThreadCreate) {
+      return request<T>(`/v1/threads`, { method: 'POST', json })
+    },
+    delete_thread<T = unknown>(thread_id: string) {
+      return request<T>(`/v1/threads/${encodeURIComponent(thread_id)}`, { method: 'DELETE' })
+    },
+    rename_thread<T = unknown>(thread_id: string, json: ThreadTitle) {
+      return request<T>(`/v1/threads/${encodeURIComponent(thread_id)}`, { method: 'PATCH', json })
     },
     thread_approvals<T = unknown>(thread_id: string) {
       return request<T>(`/v1/threads/${encodeURIComponent(thread_id)}/approvals`, { method: 'GET' })
