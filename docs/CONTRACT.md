@@ -53,6 +53,9 @@ See `supabase/migrations/0001_init.sql`. Key rules:
 | `GET /templates` | | `[{role, name, handle, bio, system_prompt, allowed_toolkits, avatar_shape, color}]` | default teammates (developer, tester, social, email); no auth |
 | `PUT /v1/threads/{thread_id}/read` | `through` with timezone | `{ok}` | Advances the read marker up to the latest stored message. Older and repeated receipts are harmless. |
 | `GET /v1/workspace` | none | teammates, projects, members, threads, approvals, runs, previews | Owner-scoped snapshot with one latest message per thread |
+| `GET /v1/profile` | none | `{id, display_name, webhook_token, created_at}` | Returns only the signed-in owner’s profile. |
+| `PATCH /v1/profile` | `{display_name}` | updated profile | Updates the owner’s display name; send null or an empty string to clear it. |
+| `POST /v1/profile/webhook-token` | none | updated profile | Rotates the owner’s webhook token immediately. |
 | `POST /v1/projects` | `{name, description?, color?, icon?, teammate_ids?}` | `{project, members}` | Creates a project, validates member ownership and assigns members through the versioned API. The database creates its project thread. |
 | `PATCH /v1/projects/{project_id}` | any nonempty subset of `{name, description, color, icon}` | updated project | Updates only an owner’s project and stamps `updated_at`. |
 | `DELETE /v1/projects/{project_id}` | none | `{ok}` | Deletes only an owner’s project and its dependent project thread. |

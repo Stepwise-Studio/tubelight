@@ -114,6 +114,8 @@ See [the contract](CONTRACT.md) for behavior and the running server's `/openapi.
 | `/v1/pairing` | POST |
 | `/v1/pairing/redeem` | POST |
 | `/v1/pairing/{pairing_id}` | DELETE |
+| `/v1/profile` | GET, PATCH |
+| `/v1/profile/webhook-token` | POST |
 | `/v1/projects` | POST |
 | `/v1/projects/{project_id}` | DELETE, PATCH |
 | `/v1/projects/{project_id}/members` | POST |
