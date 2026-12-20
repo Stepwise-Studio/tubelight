@@ -81,9 +81,41 @@ default `tubelight` client scope. An active token without `sub` is rejected.
 
 ## Populated migration rehearsal
 
-Run `python3 deploy/portable/migration_check.py` from the repository root with Docker available. The check creates disposable source and destination databases, imports synthetic rows inside a transaction, replays bootstrap, compares full rows, and transfers owner-scoped files between separate directories with digest verification. The destination must have no hosted auth, storage or realtime schemas.
+Run `agent-service/.venv/bin/python deploy/portable/migration_check.py` from the repository root with Docker and the service dependencies installed. The check creates disposable source and destination databases, imports synthetic rows inside a transaction, replays bootstrap, compares full rows, and transfers owner-scoped files between separate directories with digest verification. The destination must have no hosted auth, storage or realtime schemas.
 
 This fixture uses a fixed table list and synthetic bytes. It does not accept user backups or connection strings. A production migration still needs a quiesced export, capacity checks, complete object inventory, identity mapping, rollback verification and an independent operator.
+
+### Rehearse a records import
+
+Use two isolated PostgreSQL databases. Restore a quiesced source snapshot to the
+first and keep its credentials read-only. Bootstrap the second with the existing
+owner UUID, all six portable migrations and the service memory schema. Keep its
+API and workers stopped. Use an empty disposable target with only the bootstrap
+profile. Give the staging connection ownership of the tables so it can suspend
+the four application triggers during import. Foreign keys stay enabled.
+
+Set `TL_SOURCE_DSN` and `TL_STAGING_DSN` through private environment settings,
+preferably pointing to libpq service entries. Keep passwords out of command
+history. Set `TL_OWNER` to the original profile UUID, not the OIDC subject.
+Run from the repository root.
+
+```sh
+agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER"
+```
+
+The default run streams a consistent read-only snapshot, compares the 16
+supported tables by sorted row digests, then rolls back. Schema differences,
+unexpected owners in linked records, invalid attachment paths and a populated
+destination abort the transfer. Allow disk space for PostgreSQL sorts and WAL.
+After reviewing the dry run, repeat with `--commit-staging` to retain that
+verified copy. For a retry, provision another empty staging database.
+
+The allowlist in `records.py` covers core workspace, conversation, approval,
+event and memory records. Inventory all other tables separately. Device
+pairings, push tokens, checkpoints, auth identities, object bytes and secrets
+are outside the transfer. Reconcile owner mappings, pending runs, automations
+and every attachment before starting workers. Never point the staging command
+at a live installation. Preserve the original installation for rollback.
 
 ### Transfer a frozen attachment export
 

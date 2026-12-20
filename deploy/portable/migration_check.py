@@ -7,23 +7,24 @@ from pathlib import Path
 from runpy import run_path
 import time
 from tempfile import TemporaryDirectory
+from uuid import UUID
+
+from records import TABLES, migrate
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 fixture = run_path(str(ROOT / "agent-service/scripts/restore_drill.py"))
 docker = fixture["docker"]
-TABLES = (
-    "public.profiles", "public.teammates", "public.projects", "public.project_members",
-    "public.threads", "public.runs", "public.messages", "public.approvals", "public.activity",
-    "public.event_rules", "public.events", "langgraph.mem_episodes", "langgraph.mem_entities",
-    "langgraph.mem_entity_ids", "langgraph.mem_facts", "langgraph.mem_fact_sources",
-)
 
 
 @contextmanager
-def cluster():
-    cid = docker("run", "--rm", "-d", "--network", "none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-                 fixture["IMAGE"], "-c", "wal_level=logical").decode().strip()
+def cluster(socket):
+    # Only this subdirectory of the private temporary root is shared with postgres.
+    Path(socket).mkdir()
+    Path(socket).chmod(0o777)
+    cid = docker("run", "--rm", "-d", "-v", f"{socket}:/check", "--network", "none", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+                 fixture["IMAGE"], "-c", "wal_level=logical",
+                 "-c", "unix_socket_directories=/var/run/postgresql,/check").decode().strip()
     try:
         for _ in range(60):
             if docker("exec", cid, "sh", "-c", "pg_isready -h 127.0.0.1 -U postgres || true").endswith(b"accepting connections\n"):
@@ -82,7 +83,7 @@ def main():
     schema = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
                   and getattr(n.targets[0], "id", "") == "SCHEMA")
     memory = "set search_path=langgraph,public,extensions;" + schema
-    with cluster() as source, cluster() as target:
+    with TemporaryDirectory() as tmp, cluster(tmp + "/src") as source, cluster(tmp + "/dst") as target:
         source(fixture["BOOT"])
         for migration in migrations:
             source(migration.read_text())
@@ -107,13 +108,41 @@ def main():
         if target("select count(*) from pg_namespace where nspname in ('auth','storage','realtime')").strip() != "0":
             raise RuntimeError("Unexpected hosted schemas")
 
-        # Fixture-only transfer. Keep FK checks active and avoid synthesizing new threads.
-        batch = ["begin;", f"delete from public.profiles where id='{owner}';"]
-        for table in TABLES:
-            data = source(f"copy {table} to stdout;")
-            batch.extend([f"alter table {table} disable trigger user;", f"copy {table} from stdin;",
-                          data + r"\.", f"alter table {table} enable trigger user;"])
-        target("\n".join(batch + ["commit;"]))
+        connections = [f"host={tmp}/{name} user=postgres dbname=postgres" for name in ("src", "dst")]
+        before = target("select to_jsonb(p) from profiles p")
+        def expect_rejection(reason):
+            try:
+                migrate(*connections, UUID(owner), commit=True)
+            except ValueError as error:
+                if reason not in str(error):
+                    raise
+            else:
+                raise RuntimeError(f"Missing rejection: {reason}")
+            if target("select to_jsonb(p) from profiles p") != before or target("select id from threads"):
+                raise RuntimeError("Failed transfer left partial records")
+
+        source("alter table messages add column future_field text")
+        expect_rejection("Schema mismatch")
+        source("alter table messages drop column future_field")
+        source("update messages set owner_id=(select id from profiles where id<>messages.owner_id limit 1)")
+        expect_rejection("Cross-owner reference")
+        source("update messages m set owner_id=t.owner_id from threads t where m.thread_id=t.id")
+        source("""update messages set meta=jsonb_set(meta,'{attachments,1,path}',
+                  to_jsonb(owner_id::text || '/../other'))""")
+        expect_rejection("Invalid attachment")
+        source("""update messages set meta=jsonb_set(meta,'{attachments,1,path}',
+                  to_jsonb(owner_id::text || '/second.bin'))""")
+        migrate(*connections, UUID(owner))
+        if target("select to_jsonb(p) from profiles p") != before or target("select id from messages"):
+            raise RuntimeError("Dry run changed staging")
+        migrate(*connections, UUID(owner), commit=True)
+        try:
+            migrate(*connections, UUID(owner), commit=True)
+        except ValueError as error:
+            if "bootstrap owner" not in str(error):
+                raise
+        else:
+            raise RuntimeError("Accepted populated destination")
         target(bootstrap.replace(r"\getenv owner TL_OWNER", f"\\set owner {owner}"))
         count = 0
         for table in TABLES:
