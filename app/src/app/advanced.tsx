@@ -9,8 +9,6 @@ import { Copy01Icon, RefreshIcon, ViewIcon, ViewOffIcon } from '@hugeicons/core-
 import { FormSection } from '@/components/form-bits'
 import { ScreenHeader } from '@/components/screen-header'
 import { ApiError, api, BASE as AGENT_URL } from '@/lib/api'
-import { randomHex } from '@/lib/catalog'
-import { supabase } from '@/lib/supabase'
 import type { Profile } from '@/lib/types'
 import { useTheme } from '@/theme'
 import { Button, Chip, Divider, ListRow, Skeleton, Surface, Text, confirm, haptic, toast } from '@/ui'
@@ -20,8 +18,7 @@ import { Button, Chip, Divider, ListRow, Skeleton, Surface, Text, confirm, hapti
 export default function AdvancedScreen() {
   const insets = useSafeAreaInsets()
   const [profile, setProfile] = useState<Profile | null>(null)
-  const load = useCallback(() => supabase.from('profiles').select('*').single()
-    .then(({ data }) => { if (data) setProfile(data as Profile) }), [])
+  const load = useCallback(() => api<Profile>('/v1/profile').then(setProfile).catch(() => {}), [])
   useEffect(() => { load() }, [load])
   return (
     <View style={{ flex: 1 }}>
@@ -57,9 +54,10 @@ function WebhookSection({ profile, onChanged }: { profile: Profile | null; onCha
       destructive: true,
     })
     if (!ok) return
-    const { data, error } = await supabase.from('profiles').update({ webhook_token: randomHex(18) }).eq('id', profile.id).select().single()
-    if (error) { toast({ title: 'Unable to make a new URL', body: 'Check your connection and try again.', tone: 'error' }); return }
-    onChanged(data as Profile)
+    let updated: Profile
+    try { updated = await api<Profile>('/v1/profile/webhook-token', { method: 'POST' }) }
+    catch { toast({ title: 'Unable to make a new URL', body: 'Check your connection and try again.', tone: 'error' }); return }
+    onChanged(updated)
     setShown(true)
     haptic.success()
     toast({ title: 'New webhook URL is live', tone: 'success' })
