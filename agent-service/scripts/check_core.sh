@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHON_DOTENV_DISABLED=1
 unset TL_TEST_PG TL_TEST_BUDGET_DB TL_RECORD_SOCKET
-python -m pytest -q tests/test_{storage_startup,degradation,portable_setup,attachment_transfer,storage_contract,identity,client_contract,message_retries,runs,approval_race}.py
+python -m pytest -q tests/test_{tasks_vault,storage_startup,degradation,portable_setup,attachment_transfer,storage_contract,identity,client_contract,message_retries,runs,approval_race}.py
 python -m scripts.stage_contract
 python -m scripts.restore_drill
 cd ..

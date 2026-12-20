@@ -292,6 +292,27 @@ services:
                 assert "Stop the API" in str(exc)
             else:
                 raise AssertionError("Accepted a live backup")
+            def verify_secret(operation):
+                # Use the application's private key and store against synthetic data only.
+                compose("exec", "-T", "api", "python", "-c", """
+import asyncio, sys
+from app import memory, passwords
+
+async def check():
+    mode, owner, other = sys.argv[1:]
+    await memory.init()
+    try:
+        if mode == "seed":
+            await passwords.save(owner, "fixture.invalid", "demo", "synthetic-recovery-value")
+        assert await passwords.get(other, "fixture.invalid") is None
+        assert await passwords.get(owner, "fixture.invalid") == ("demo", "synthetic-recovery-value")
+    finally:
+        await memory.close()
+
+asyncio.run(check())
+""", operation, expected_owner, other_owner)
+
+            verify_secret("seed")
             run = str(uuid.uuid4())
             execute(f"""
                 insert into public.runs(id,owner_id,thread_id,status)
@@ -339,6 +360,7 @@ services:
                             text=True, env=env).strip()
                     stack("up", "-d", "--force-recreate", "--wait", "api")
                     api = "http://" + stack("port", "api", "8787")
+                    verify_secret("read")
                     assert execute(count) == "1" and execute(invariants) == "1|1|1|1|1"
                     for username, (row, content) in zip(("owner", "other"), vault_rows):
                         token = login(username)["access_token"]

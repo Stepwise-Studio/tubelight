@@ -16,7 +16,8 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Refuse HTTP writes during checkpoint loss and resume after recovery. Verify the failed write left no record. Skip scheduler and memory cycles during outages. Require explicit volatile development mode (#50).
 - [x] Verify two authenticated Vault owners with same-name files, denied foreign deletion, separate listings and byte-for-byte recovery (#52).
 - [x] Rehearse a stopped portable database and data volume backup, fresh-container restore on independent volumes and rollback. Reject live backup and altered settings. Verify a pending approval, waiting run, checkpoint row, memory entity, original signed links and one scheduler lock on each active installation. Back up the restored volumes again.
-- [ ] Verify Vault consistency when a write fails between file publication and metadata persistence. Exercise interrupted background work across that boundary.
+- [x] Test Vault metadata failure, lost commit response, cancellation after commit and marker cleanup failure. Startup reconciles confirmed writes and preserves ambiguous bytes for [manual review](RECOVERY.md#interrupted-vault-publication).
+- [x] Restore a synthetic saved password through the application’s own encrypted store and verify the other owner cannot retrieve it. Recheck after rollback.
 - [ ] Verify independent operator setup and account recovery on another host. The Compose test retains the Keycloak realm. Test provider backup and reauthentication plus device and push re-enrollment separately.
 - [ ] Rehearse a complete frozen hosted export and one-client switch, including records outside the allowlist and external secrets. The [cold backup](../deploy/portable/README.md#cold-backup-and-rollback-for-the-portable-installation) covers portable installations only. Record a separate production result before claiming the live installation has moved.
 

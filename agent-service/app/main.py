@@ -82,6 +82,7 @@ async def lifespan(_: FastAPI):
             try:
                 if background:
                     async def recover():
+                        await vault.reconcile_uploads()
                         await push.recover()
                         await runs.sweep_orphans()
 

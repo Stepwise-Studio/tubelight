@@ -26,7 +26,7 @@ async def test_session_loss_cancels_workers(monkeypatch):
 
 @pytest.fixture
 async def offline(monkeypatch):
-    for module, name in [(main.memory, "init"), (main.memory, "close"), (main.mem, "setup"),
+    for module, name in [(main.vault, "reconcile_uploads"), (main.memory, "init"), (main.memory, "close"), (main.mem, "setup"),
                          (main.runs, "sweep_orphans"), (main.usage, "flush"), (main, "_warm_catalog"),
                          (main.push, "recover"), (main.push, "shutdown"), (main.events, "schedule_loop")]:
         monkeypatch.setattr(module, name, AsyncMock(), raising=False)
