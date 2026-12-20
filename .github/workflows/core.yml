@@ -44,3 +44,36 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: node --test tests/*.test.cjs
       - run: npx tsc --noEmit
+  recovery-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install httpx
+      - name: Enroll a disposable owner and freeze the synthetic installation
+        run: python deploy/portable/keycloak_check.py --export-fixture "$RUNNER_TEMP/synthetic"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-recovery
+          path: ${{ runner.temp }}/synthetic/
+          retention-days: 1
+          if-no-files-found: error
+  recovery-target:
+    needs: recovery-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: python -m pip install httpx
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-recovery
+          path: ${{ runner.temp }}/synthetic/
+      - name: Recover identities and workspace on a clean runner
+        run: python deploy/portable/keycloak_check.py --recover-fixture "$RUNNER_TEMP/synthetic"

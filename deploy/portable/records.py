@@ -31,6 +31,27 @@ def columns(db, table):
     """, (table,)).fetchall()
 
 
+def source_relation(src, dst, table):
+    """Only append known queue fields. A legacy record never implies permission to run."""
+    actual, expected = columns(src, table), columns(dst, table)
+    if actual == expected:
+        return table
+    defaults = {
+        "public.runs": [
+            ([("dispatch_pending", "boolean"), ("dispatch_claim", "uuid")],
+             "false as dispatch_pending, null::uuid as dispatch_claim"),
+            ([("dispatch_claim", "uuid")], "null::uuid as dispatch_claim"),
+        ],
+        "public.approvals": [
+            ([("resume_action", "text")], "null::text as resume_action"),
+        ],
+    }
+    for suffix, projection in defaults.get(table, []):
+        if actual and actual + suffix == expected:
+            return f"(select *, {projection} from {table})"
+    raise ValueError(f"Schema mismatch in {table}")
+
+
 def digest(db, table):
     # Sorting happens in PostgreSQL, which can spill to disk. Keep client memory bounded.
     fingerprint = hashlib.sha256()
@@ -117,15 +138,22 @@ def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commi
             table_id = sql.Identifier(schema, name)
             if dst.execute(sql.SQL("select 1 from {} limit 1").format(table_id)).fetchone():
                 raise ValueError(f"Destination already contains records in {schema}.{name}")
-        for table in TABLES:
-            if columns(src, table) != columns(dst, table):
-                raise ValueError(f"Schema mismatch in {table}")
+        sources = {table: source_relation(src, dst, table) for table in TABLES}
 
         sizes = {table: src.execute("select pg_total_relation_size(%s::regclass)", (table,)).fetchone()[0]
                  for table in TABLES}
         # Budget for a second copy during sorts and WAL in addition to heap and indexes.
         required = 3 * sum(sizes.values()) + 64 * 1024**2
-        report = {"relation_bytes": sizes, "required_free_bytes": required,
+        # Legacy outcomes are evidence for an operator, never an instruction to replay.
+        waiting = src.execute(f"""
+            select count(*) from public.runs r where r.status='waiting_approval'
+            and not exists (select 1 from {sources["public.approvals"]} a
+                where a.run_id=r.id and a.owner_id=r.owner_id and a.thread_id=r.thread_id
+                and (a.status='pending' or a.resume_action is not null))
+        """).fetchone()[0]
+        report = {"waiting_without_pending_decision": waiting,
+                  "normalized_tables": [t for t in TABLES if sources[t] != t],
+                  "relation_bytes": sizes, "required_free_bytes": required,
                   "excluded_source_tables": excluded_tables(src)}
         if inspect_only:
             dst.rollback()
@@ -140,7 +168,7 @@ def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commi
                 dst.execute(f"alter table {table} disable trigger {trigger}")
             destination = "pg_temp.imported_profiles" if table == "public.profiles" else table
             with src.cursor() as reader, dst.cursor() as writer:
-                with reader.copy(f"copy {table} to stdout") as rows, writer.copy(f"copy {destination} from stdin") as sink:
+                with reader.copy(f"copy {sources[table]} to stdout") as rows, writer.copy(f"copy {destination} from stdin") as sink:
                     for block in rows:
                         sink.write(block)
             if table == "public.profiles":
@@ -153,7 +181,7 @@ def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commi
                 dst.execute(f"alter table {table} enable trigger {trigger}")
         verify_owners(dst)
         for table in TABLES:
-            if digest(src, table) != digest(dst, table):
+            if digest(src, sources[table]) != digest(dst, table):
                 raise ValueError(f"Record verification failed in {table}")
         if dst.execute("""update tubelight.restore_state set state='imported'
                           where singleton and state in ('fresh','waiting')""").rowcount != 1:

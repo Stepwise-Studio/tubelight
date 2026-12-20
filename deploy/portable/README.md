@@ -139,7 +139,13 @@ separate WAL or temporary volumes independently. Attachment transfer checks its
 own destination. If using a remote database, measure its actual PGDATA filesystem.
 
 The default run streams a consistent read-only snapshot, compares the 16
-supported tables by sorted row digests, then rolls back. Schema differences,
+supported tables by sorted row digests, then rolls back. For legacy layouts
+inspection reports `normalized_tables`. Missing trailing `dispatch_pending` becomes
+false and missing `dispatch_claim` and `resume_action` become null. No historical
+action is queued. The same projection is used to audit the restored snapshot.
+Investigate `waiting_without_pending_decision` before cutover. Compare each
+waiting run with owner-scoped decisions and action receipts. Do not retry
+external work just to clear a stalled run. Other schema differences,
 unexpected owners in linked records, invalid attachment paths and a populated
 destination abort the transfer. Allow disk space for PostgreSQL sorts and WAL.
 After reviewing the dry run, repeat with `--commit-staging` to retain that
@@ -305,3 +311,19 @@ docker compose -p "$PROJECT" --env-file "$RECOVERED/.env" -f compose.yaml \
   -f "$RECOVERED/restore.yaml" stop api records db
 docker compose -p "$PROJECT" up -d --force-recreate --wait api
 ```
+
+
+## Synthetic recovery across runners
+
+The recovery-source and recovery-target CI jobs use separate hosted runners.
+The first freezes a disposable database, files and the test realm after one
+recovery code has been consumed. The second starts fresh containers, generates
+a new TLS certificate, restores the test identity database, rejects the consumed
+code, signs in with the next code and replaces the old pairing. It verifies the
+original owner and project through the public mobile OAuth client.
+
+The one-day artifact contains generated fixture credentials. It is disposable
+test data and must never be used for an actual installation. These test modes
+remove their Compose projects on exit. Never supply a real backup. Production
+identity providers need their own supported database backup and recovery process.
+The embedded H2 database used here belongs only to the temporary test realm.
