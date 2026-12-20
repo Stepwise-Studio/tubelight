@@ -50,6 +50,24 @@ reset role;
 reset search_path;
 insert into tubelight.migrations(version) values(7);
 \endif
+select not exists(select from tubelight.migrations where version=8) as needs_restore_state \gset
+\if :needs_restore_state
+\set pending 0
+\getenv pending TL_RESTORE_PENDING
+create table tubelight.restore_state (
+  singleton boolean primary key default true check (singleton),
+  state text not null check (state in ('fresh','waiting','imported','verified')),
+  verified_issuer text,
+  verified_owners jsonb,
+  check ((state='verified') = (verified_issuer is not null)),
+  check ((state='verified') = (verified_owners is not null))
+);
+insert into tubelight.restore_state(state)
+values (case when :'pending'::boolean then 'waiting' else 'fresh' end);
+grant usage on schema tubelight to tl_memory;
+grant select on tubelight.restore_state to tl_memory;
+insert into tubelight.migrations(version) values(8);
+\endif
 select exists(select from public.profiles where id=:'owner') as known_owner \gset
 \if :known_owner
 commit;

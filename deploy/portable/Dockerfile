@@ -7,4 +7,4 @@ COPY app app
 COPY tubelight_storage tubelight_storage
 COPY teammates teammates
 COPY runner runner
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8787"]
+CMD ["python", "-m", "app.portable_start"]

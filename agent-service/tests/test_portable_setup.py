@@ -17,9 +17,11 @@ def setup(path, mapping=None):
 def test_new_install_and_multi_owner_restore(tmp_path):
     first = setup(tmp_path / "new")
     assert UUID(first["TL_OWNER"])
+    assert "TL_RESTORE_PENDING" not in first
     mapping = {"owner": first["TL_OWNER"], "second": str(uuid4())}
     path = tmp_path / "restored"
     restored = setup(path, json.dumps(mapping))
+    assert restored["TL_RESTORE_PENDING"] == "1"
     assert restored["TL_OWNER"] == first["TL_OWNER"]
     assert json.loads(restored["TL_OAUTH_OWNERS"]) == mapping
     assert restored["TL_INSTANCE_ID"] != first["TL_INSTANCE_ID"]

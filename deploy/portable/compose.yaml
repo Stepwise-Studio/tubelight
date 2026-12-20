@@ -19,6 +19,7 @@ services:
     networks: [private]
     environment:
       PGPASSWORD: ${TL_ADMIN_PASSWORD}
+      TL_RESTORE_PENDING: ${TL_RESTORE_PENDING:-0}
       TL_OWNER: ${TL_OWNER:?run setup.py}
       TL_RECORDS_PASSWORD: ${TL_RECORDS_PASSWORD:?run setup.py}
       TL_MEMORY_PASSWORD: ${TL_MEMORY_PASSWORD:?run setup.py}
