@@ -19,7 +19,9 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Test Vault metadata failure, lost commit response, cancellation after commit and marker cleanup failure. Startup reconciles confirmed writes and preserves ambiguous bytes for [manual review](RECOVERY.md#interrupted-vault-publication).
 - [x] Restore a synthetic saved password through the application’s own encrypted store and verify the other owner cannot retrieve it. Recheck after rollback.
 - [x] Recreate the test identity provider from a stopped database, authenticate with the next unused code, reject replay, revoke the old pairing and redeem a replacement. The two-stage test passed locally (#54).
-- [ ] Verify the split recovery jobs on independent hosts, independent operator setup and push re-enrollment. A test realm does not verify production identity-provider backup.
+- [x] Separate source and target CI runners passed recovery on #56 at 73396ae.
+- [x] Revoke and replace a synthetic push registration after restoring the provider. Verify isolation between owners (#57).
+- [ ] Verify independent operator setup and real notification delivery on a signed device. A test realm does not verify production identity-provider backup.
 - [x] Import and audit supported historical runs and approvals with missing queue columns. Detect stalled waiting runs without issuing new decisions (#55).
 - [ ] Rehearse a complete frozen hosted export and one-client switch, including records outside the allowlist and external secrets. The [cold backup](../deploy/portable/README.md#cold-backup-and-rollback-for-the-portable-installation) covers portable installations only. Record a separate production result before claiming the live installation has moved.
 

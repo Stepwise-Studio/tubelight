@@ -134,3 +134,16 @@ async def test_transport_failure_retains_pending_reply(env, monkeypatch):
     await push.notify(OWNER, "Tess", "retry", "dm:recover")
     await asyncio.gather(*push._tasks)
     assert len(await push.memory.store.asearch(push.QUEUE)) == 1
+
+
+async def test_portable_push_requires_opt_in(api, env, monkeypatch):
+    monkeypatch.setenv("TL_RECORD_SOCKET", "/run/records.sock")
+    monkeypatch.delenv("TL_PORTABLE_PUSH", raising=False)
+    body = {"token": "ExponentPushToken[fixture]", "platform": "android"}
+    assert (await api.post("/v1/push/register", json=body)).status_code == 403
+    assert (await api.post("/v1/push/remove", json=body)).json() == {"registered": False}
+    monkeypatch.setenv("TL_PORTABLE_PUSH", "1")
+    assert (await api.post("/v1/push/register", json=body)).json() == {"registered": True}
+    assert (await api.post("/v1/push/check", json=body)).json() == {"registered": True}
+    assert (await api.post("/v1/push/remove", json=body)).json() == {"registered": False}
+    assert (await api.post("/v1/push/check", json=body)).json() == {"registered": False}

@@ -156,10 +156,34 @@ async def session_identity(user: User = Depends(current_user)) -> dict[str, str]
     return {"id": user["id"]}
 
 
+class PushDevice(BaseModel):
+    token: str = Field(min_length=8, max_length=2048, pattern=r"^[a-zA-Z0-9_:+=.\[\]-]+$")
+    platform: Literal["android", "ios", "fcm"]
+
+
+@app.post("/v1/push/{operation}")
+async def push_device(operation: Literal["register", "check", "remove"], body: PushDevice,
+                      user: User = Depends(current_user)) -> dict[str, bool]:
+    """Never return token values or transfer a device between owners."""
+    match = {"owner_id": f"eq.{user['id']}", "token": f"eq.{body.token}", "platform": f"eq.{body.platform}"}
+    if operation == "remove":
+        await db.delete("push_tokens", match)
+        return {"registered": False}
+    if operation == "register":
+        if not push.enabled():
+            raise HTTPException(403, "This server has notifications disabled.")
+        await db.insert_many("push_tokens", [{"owner_id": user["id"], **body.model_dump()}],
+                             ignore_duplicates=True)
+    found = await db.one("push_tokens", {**match, "select": "platform"})
+    if operation == "register" and not found:
+        raise HTTPException(409, "Unable to register this device.")
+    return {"registered": bool(found)}
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True, "llm": any(llm.key(p) for p in llm.PROVIDERS), "db": await memory.database_ready(), "docker": runs.docker_ok,
-            "composio": connectors.enabled(), "push": True, **db.degraded()}
+            "composio": connectors.enabled(), "push": push.enabled(), **db.degraded()}
 
 
 @app.get("/models")

@@ -28,30 +28,42 @@ import { useConnections } from '@/lib/catalog'
 import { useFocusLater } from '@/lib/focus'
 import { useSession } from '@/lib/session'
 import { setGarageTone, useGarageTone, type GarageTone } from '@/lib/garage-tone'
-import { auth, portable, supabase } from '@/lib/supabase'
+import { auth, portable, selected, supabase } from '@/lib/supabase'
 import type { MemoryOverview, Profile } from '@/lib/types'
 import { isPhone, useWorkspace } from '@/lib/workspace'
 import { useTheme, type ThemePreference } from '@/theme'
 import { AvatarGroup, AvatarStack, Button, ChoiceRow, Divider, ListRow, Press, Sheet, Surface, Text, TextField, Toggle, confirm, haptic, toast } from '@/ui'
 
-const TOKEN_KEY = 'tubelight.pushToken'
-const FCM_KEY = 'tubelight.fcmToken'
+const pushScope = selected ? '.' + selected.id : ''
+const TOKEN_KEY = 'tubelight.pushToken' + pushScope
+const FCM_KEY = 'tubelight.fcmToken' + pushScope
+const pushEnabled = !portable || process.env.EXPO_PUBLIC_PORTABLE_PUSH === '1'
+
+async function pushDevice(owner: string, operation: 'register' | 'check' | 'remove', token: string, key: string) {
+  const platform = key === FCM_KEY ? 'fcm' : Platform.OS
+  return api<{ registered: boolean }>('/v1/push/' + operation, { method: 'POST', json: { token, platform } }, owner)
+}
 const BANNER_H = 172
 const AVATAR = 112
 
 export default function ProfileScreen() {
+  const owner = useSession().session?.user.id ?? ''
   const { c } = useTheme()
   const inset = useTabBarInset()
   const [refreshing, setRefreshing] = useState(false)
   const [round, setRound] = useState(0)
 
   const signOut = async () => {
-    if (!(await confirm({ title: 'Sign out?', body: 'This phone stops getting notifications until you sign in again.', confirmLabel: 'Sign out' }))) return
-    if (!portable) for (const key of [TOKEN_KEY, FCM_KEY]) {
+    if (!(await confirm({ title: 'Sign out?', body: 'Stay online to remove this phone from notifications.', confirmLabel: 'Sign out' }))) return
+    for (const key of [TOKEN_KEY, FCM_KEY]) {
       const token = await AsyncStorage.getItem(key).catch(() => null)
       if (token) {
-        await supabase.from('push_tokens').delete().eq('token', token)
-        await AsyncStorage.removeItem(key).catch(() => {})
+        try {
+          await pushDevice(owner, 'remove', token, key)
+          await AsyncStorage.removeItem(key)
+        } catch {
+          toast({ title: 'Notifications may still arrive', body: 'Sign in when online to remove this device.', tone: 'error' })
+        }
       }
     }
     await auth.signOut()
@@ -80,7 +92,7 @@ export default function ProfileScreen() {
           <PhoneRow />
         </Group>
         <Group title="Preferences">
-          {!portable && <><PushSection /><Divider /></>}
+          {pushEnabled && <><PushSection /><Divider /></>}
           <Appearance />
           <GarageLook />
           <ImageModel />
@@ -390,7 +402,19 @@ async function registerPush(): Promise<string> {
   }
 }
 
+async function registerFirebase(owner: string) {
+  try {
+    const previous = await AsyncStorage.getItem(FCM_KEY)
+    const token = (await Notifications.getDevicePushTokenAsync()).data as string
+    if (previous === token && (await pushDevice(owner, 'check', token, FCM_KEY)).registered) return
+    await pushDevice(owner, 'register', token, FCM_KEY)
+    await AsyncStorage.setItem(FCM_KEY, token)
+    if (previous && previous !== token) await pushDevice(owner, 'remove', previous, FCM_KEY)
+  } catch { /* Expo registration remains usable without Firebase. */ }
+}
+
 function PushSection() {
+  const owner = useSession().session?.user.id ?? ''
   const [on, setOn] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(pushUnavailable())
@@ -399,18 +423,11 @@ function PushSection() {
     (async () => {
       const token = await AsyncStorage.getItem(TOKEN_KEY).catch(() => null)
       if (!token) { setOn(false); return }
-      const { data } = await supabase.from('push_tokens').select('token').eq('token', token).maybeSingle()
+      const { registered: data } = await pushDevice(owner, 'check', token, TOKEN_KEY)
       setOn(!!data)
-      // Turned on before Firebase delivery existed: add this phone's Firebase token once (see change() below).
-      if (data && Platform.OS === 'android' && !(await AsyncStorage.getItem(FCM_KEY).catch(() => null))) {
-        try {
-          const fcm = (await Notifications.getDevicePushTokenAsync()).data as string
-          const { error } = await supabase.from('push_tokens').upsert({ token: fcm, platform: 'fcm' })
-          if (!error) await AsyncStorage.setItem(FCM_KEY, fcm)
-        } catch { /* stays on Expo delivery */ }
-      }
-    })()
-  }, [])
+      if (data && Platform.OS === 'android') await registerFirebase(owner)
+    })().catch(() => { setOn(false); setProblem('Could not check notification settings.') })
+  }, [owner])
 
   const change = async (next: boolean) => {
     setBusy(true)
@@ -418,29 +435,21 @@ function PushSection() {
     try {
       if (next) {
         const token = await registerPush()
-        const { error } = await supabase.from('push_tokens').upsert({ token, platform: Platform.OS })
-        if (error) throw new Error('Unable to save this phone’s token. Check your connection and try again.')
+        await pushDevice(owner, 'register', token, TOKEN_KEY)
         await AsyncStorage.setItem(TOKEN_KEY, token)
-        // Android also registers its Firebase token: the service sends straight through Firebase so the app can
-        // draw notifications with their buttons (Approve, Reply) and faces (agent-service push.py).
-        if (Platform.OS === 'android') {
-          const fcm = (await Notifications.getDevicePushTokenAsync()).data as string
-          await supabase.from('push_tokens').upsert({ token: fcm, platform: 'fcm' })
-          await AsyncStorage.setItem(FCM_KEY, fcm)
-        }
+        if (Platform.OS === 'android') await registerFirebase(owner)
         haptic.success()
         setOn(true)
       } else {
-        if (!portable) for (const key of [TOKEN_KEY, FCM_KEY]) {
+        for (const key of [TOKEN_KEY, FCM_KEY]) {
           const token = await AsyncStorage.getItem(key)
-          if (token) await supabase.from('push_tokens').delete().eq('token', token)
+          if (token) await pushDevice(owner, 'remove', token, key)
           await AsyncStorage.removeItem(key)
         }
         setOn(false)
       }
     } catch (e) {
       setProblem((e as Error).message)
-      setOn(false)
     } finally { setBusy(false) }
   }
 
