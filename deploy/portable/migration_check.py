@@ -242,7 +242,23 @@ def main():
         migrate(*connections, UUID(owner), free_bytes=capacity)
         if target("select to_jsonb(p) from profiles p") != before or target("select id from messages"):
             raise RuntimeError("Dry run changed staging")
+        # Match the pre-dispatch hosted layout without touching a live database.
+        source("""drop trigger approval_handoff on approvals;
+                  alter table approvals drop column resume_action;
+                  alter table runs drop column dispatch_claim;""")
+        migrate(*connections, UUID(owner), free_bytes=capacity)
+        source("alter table runs drop column dispatch_pending")
+        legacy = migrate(*connections, UUID(owner), inspect_only=True)
+        assert legacy["waiting_without_pending_decision"] == 0
+        source("update approvals set status='rejected' where id=(select id from approvals limit 1)")
+        stalled = migrate(*connections, UUID(owner), inspect_only=True)
+        assert stalled["waiting_without_pending_decision"] == 1
+        source("update approvals set status='pending' where status='rejected'")
+        assert set(legacy["normalized_tables"]) == {"public.runs", "public.approvals"}
         migrate(*connections, UUID(owner), free_bytes=capacity, commit=True)
+        assert not target("select id from runs where dispatch_pending or dispatch_claim is not null")
+        assert not target("select id from approvals where resume_action is not null")
+        print("Verified legacy queue defaults without dispatch or approval replay")
         try:
             migrate(*connections, UUID(owner), free_bytes=capacity, commit=True)
         except ValueError as error:
@@ -255,7 +271,11 @@ def main():
         for table in TABLES:
             query = f"select to_jsonb(row_data)::text from {table} row_data order by 1"
             original = source(query)
-            if original != target(query):
+            # Compare all legacy fields independently of the importer projection.
+            extra = {"public.runs": ["dispatch_pending", "dispatch_claim"],
+                     "public.approvals": ["resume_action"]}.get(table, [])
+            projection = "to_jsonb(row_data)" + "".join(f" - '{key}'" for key in extra)
+            if original != target(query.replace("to_jsonb(row_data)", f"({projection})")):
                 raise RuntimeError(f"Mismatch in {table}")
             count += len(original.splitlines())
         check_attachments(source, target, connections)

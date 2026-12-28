@@ -9,7 +9,7 @@ from setup import parse_owner_map
 
 import psycopg
 
-from records import TABLES, columns, digest, excluded_tables, verify_owners
+from records import TABLES, digest, excluded_tables, source_relation, verify_owners
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent-service"))
 from tubelight_storage.transfer import inventory  # noqa: E402
@@ -69,8 +69,8 @@ def audit(source, target, mapping, directory, manifest, *, issuer, activate=Fals
             raise ValueError("Missing HTTPS issuer")
         snapshot = hashlib.sha256(issuer.encode())
         for table in TABLES:
-            source_digest = digest(src, table)
-            if columns(src, table) != columns(dst, table) or source_digest != digest(dst, table):
+            source_digest = digest(src, source_relation(src, dst, table))
+            if source_digest != digest(dst, table):
                 raise ValueError(f"Restored records differ in {table}")
             snapshot.update(source_digest)
         verify_owners(dst)
