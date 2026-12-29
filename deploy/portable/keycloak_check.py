@@ -118,7 +118,14 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
     assert list(owner) == ["id"] and uuid.UUID(owner["id"])
     if pairings is not None:
         endpoint = api + "/v1/pairing"
+        def push(operation, token):
+            return client.post(api + "/v1/push/" + operation, headers=headers,
+                               json={"platform": "android", "token": token}).raise_for_status().json()["registered"]
+
         if pairings:
+            assert push("check", pairings["push"])
+            assert not push("remove", pairings["push"])
+            assert not push("check", pairings["push"])
             previous = pairings["pairing_id"]
             client.delete(endpoint + "/" + previous, headers=headers).raise_for_status()
             assert client.delete(endpoint + "/" + previous, headers=headers).status_code == 404
@@ -128,6 +135,10 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
         assert result["pairing_id"] == issued["pairing_id"]
         assert client.post(endpoint + "/redeem", headers=headers, json=request).status_code == 404
         pairings["pairing_id"] = issued["pairing_id"]
+        pairings["push"] = "ExponentPushToken[" + secrets.token_hex(12) + "]"
+        assert push("register", pairings["push"])
+        assert push("register", pairings["push"])
+        assert push("check", pairings["push"])
     projects = api + "/v1/projects"
     if project is None:
         denied = client.post(projects, headers=headers, json={"name": "Missing", "teammate_ids": [str(uuid.uuid4())]})
@@ -187,6 +198,7 @@ services:
     volumes: ["{tmp}/cert.pem:/test-ca.pem:ro"]
     environment:
       SSL_CERT_FILE: /test-ca.pem
+      TL_PORTABLE_PUSH: "1"
 """)
     compose_project = "tlcheck" + secrets.token_hex(5)
     extra = []
@@ -318,6 +330,17 @@ services:
             execute(f"insert into public.profiles(id,display_name) values ('{other_owner}', 'Other')")
             other = {"Authorization": "Bearer " + login("other")["access_token"]}
             assert client.get(api + "/v1/session", headers=other).raise_for_status().json()["id"] == other_owner
+            device = {"token": "synthetic:fcm-123", "platform": "fcm"}
+            for operation, actor, status, registered in [
+                ("register", headers, 200, True), ("check", other, 200, False),
+                ("register", other, 409, None), ("remove", other, 200, False),
+                ("check", headers, 200, True), ("remove", headers, 200, False),
+            ]:
+                response = client.post(api + "/v1/push/" + operation, headers=actor, json=device)
+                assert response.status_code == status and device["token"] not in response.text
+                if status == 200:
+                    assert response.json()["registered"] is registered
+            print("PASS: registration ownership and cross-owner removal protection")
             foreign = client.get(api + "/v1/workspace", headers=other).raise_for_status().json()
             assert foreign["projects"] == []
             project_id = execute("select id from public.projects where name='Checkpoint outage fixture'")

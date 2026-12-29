@@ -120,6 +120,7 @@ See [the contract](CONTRACT.md) for behavior and the running server's `/openapi.
 | `/v1/projects/{project_id}` | DELETE, PATCH |
 | `/v1/projects/{project_id}/members` | POST |
 | `/v1/projects/{project_id}/members/{teammate_id}` | DELETE |
+| `/v1/push/{operation}` | POST |
 | `/v1/session` | GET |
 | `/v1/threads` | POST |
 | `/v1/threads/{thread_id}` | DELETE, PATCH |

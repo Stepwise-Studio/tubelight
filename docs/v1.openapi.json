@@ -382,6 +382,32 @@
         "title": "ProjectUpdate",
         "type": "object"
       },
+      "PushDevice": {
+        "properties": {
+          "platform": {
+            "enum": [
+              "android",
+              "ios",
+              "fcm"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 2048,
+            "minLength": 8,
+            "pattern": "^[a-zA-Z0-9_:+=.\\[\\]-]+$",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "platform"
+        ],
+        "title": "PushDevice",
+        "type": "object"
+      },
       "ReadThrough": {
         "properties": {
           "through": {
@@ -1191,6 +1217,75 @@
           }
         },
         "summary": "Remove Project Member"
+      }
+    },
+    "/v1/push/{operation}": {
+      "post": {
+        "description": "Never return token values or transfer a device between owners.",
+        "operationId": "push_device_v1_push__operation__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "enum": [
+                "register",
+                "check",
+                "remove"
+              ],
+              "title": "Operation",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Authorization",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushDevice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Push Device V1 Push  Operation  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Push Device"
       }
     },
     "/v1/session": {

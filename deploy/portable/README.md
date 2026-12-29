@@ -18,7 +18,17 @@ curl -fsS http://127.0.0.1:8787/health
 
 Setup writes a private .env once. Preserve it alongside the database and data volumes in protected backups. The installation UUID and owner UUID must survive upgrades. Regenerating credentials against an existing installation will break access. The migration job initializes an empty database and checks the configured owner on subsequent starts. PostgREST accepts requests on an internal Unix socket. Only the API binds a host port, on loopback. For a shared installation configure HTTPS termination and set TL_PUBLIC_URL. Keep the database and socket private.
 
-The default profile has no model key. Set OPENROUTER_API_KEY explicitly before using cloud inference. Set TL_TIMEZONE to an IANA zone for the installation. External attachment transfers require ATTACHMENT_PUBLIC_ORIGIN pointing to the reachable HTTPS service. Browser control, Docker execution and mobile push are outside this preview.
+The default profile has no model key. Set OPENROUTER_API_KEY explicitly before using cloud inference. Set TL_TIMEZONE to an IANA zone for the installation. External attachment transfers require ATTACHMENT_PUBLIC_ORIGIN pointing to the reachable HTTPS service. Browser control and Docker execution are outside this preview.
+
+### Optional mobile notifications
+
+Upgrade the API before the companion. Portable push defaults off. To opt in, set
+`TL_PORTABLE_PUSH=1` in Compose and build the companion with
+`EXPO_PUBLIC_PORTABLE_PUSH=1`. Enable notifications in Profile. Delivery sends
+device tokens and notification payloads to Expo or Firebase. Configure delivery
+credentials separately on the destination. After restore, turn notifications off
+and back on while online to renew registration. The recovery test uses synthetic
+tokens and verifies registration only.
 
 ## Stopping
 

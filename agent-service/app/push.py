@@ -179,7 +179,13 @@ async def _send_fcm(sa: dict[str, Any], tokens: list[str], message: dict[str, An
     return gone
 
 
+def enabled() -> bool:
+    return not config.env("TL_RECORD_SOCKET") or config.env("TL_PORTABLE_PUSH") == "1"
+
+
 async def _send(owner_id: str, message: dict[str, Any]) -> bool | None:
+    if not enabled():
+        return
     try:
         rows = await db.select("push_tokens", {"owner_id": f"eq.{owner_id}", "select": "token,platform"})
         if not rows:
@@ -188,7 +194,7 @@ async def _send(owner_id: str, message: dict[str, Any]) -> bool | None:
         fcm = [r["token"] for r in rows if r.get("platform") == "fcm"]
         if fcm and sa:
             for t in await _send_fcm(sa, fcm[:20], message):
-                await db.delete("push_tokens", {"token": f"eq.{t}"})
+                await db.delete("push_tokens", {"owner_id": f"eq.{owner_id}", "token": f"eq.{t}"})
             return
         expo = [r["token"] for r in rows if r.get("platform") != "fcm"]
         if not expo:
@@ -198,7 +204,7 @@ async def _send(owner_id: str, message: dict[str, Any]) -> bool | None:
         r.raise_for_status()
         for token, ticket in zip(expo, r.json().get("data", [])):
             if (ticket.get("details") or {}).get("error") == "DeviceNotRegistered":
-                await db.delete("push_tokens", {"token": f"eq.{token}"})
+                await db.delete("push_tokens", {"owner_id": f"eq.{owner_id}", "token": f"eq.{token}"})
             elif ticket.get("status") == "error":
                 log.warning("push rejected: %s", ticket.get("message"))
     except (db.DBError, httpx.HTTPError, ValueError, KeyError) as e:

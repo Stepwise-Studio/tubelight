@@ -11,6 +11,7 @@ export type ProjectMemberOut = { project_id: string; teammate_id: string }
 export type ProjectMembersIn = { teammate_ids: string[] }
 export type ProjectOut = { id: string; owner_id: string; name: string; description: string; repo_url?: string | null; color: string; icon?: string | null; created_at: string; updated_at: string }
 export type ProjectUpdate = { name?: string | null; description?: string | null; color?: string | null; icon?: string | null }
+export type PushDevice = { token: string; platform: string }
 export type ReadThrough = { through: string }
 export type RedeemRequest = { code: string; device_id: string; device_name?: string }
 export type ThreadCreate = { teammate_id: string; suffix: string }
@@ -65,6 +66,9 @@ export function tubelightV1(request: Transport) {
     },
     remove_project_member<T = unknown>(project_id: string, teammate_id: string) {
       return request<T>(`/v1/projects/${encodeURIComponent(project_id)}/members/${encodeURIComponent(teammate_id)}`, { method: 'DELETE' })
+    },
+    push_device(operation: string, json: PushDevice) {
+      return request<Record<string, unknown>>(`/v1/push/${encodeURIComponent(operation)}`, { method: 'POST', json })
     },
     session_identity() {
       return request<Record<string, unknown>>(`/v1/session`, { method: 'GET' })
