@@ -124,7 +124,6 @@ def check_attachments(source, target, connections):
             return json.loads(result.stdout)
 
         verify_cli(1, {**env, "TL_OAUTH_OWNERS": '{"private-subject":"invalid"}'})
-        source("create table public.unmigrated_sample as select 1 as id")
         report = verify_cli(2, env, "--activate")
         assert not permitted(api_dsn, mapping, issuer)
         assert "review_id" not in report
@@ -211,12 +210,11 @@ def main():
         assert report["excluded_source_tables"]["public.unmapped_fixture"] == 1
         assert set(report["relation_bytes"]) == set(TABLES)
         assert report["required_free_bytes"] > sum(report["relation_bytes"].values())
-        source("drop table public.unmapped_fixture")
         capacity = 1024**3
 
-        def expect_rejection(reason, available=capacity):
+        def expect_rejection(reason, available=capacity, reviewed=None):
             try:
-                migrate(*connections, UUID(owner), free_bytes=available, commit=True)
+                migrate(*connections, UUID(owner), free_bytes=available, commit=True, reviewed=reviewed)
             except ValueError as error:
                 if reason not in str(error):
                     raise
@@ -225,6 +223,11 @@ def main():
             if target("select to_jsonb(p) from profiles p") != before or target("select id from threads"):
                 raise RuntimeError("Failed transfer left partial records")
 
+        expect_rejection("Review excluded")
+        source("insert into public.unmapped_fixture values (2)")
+        expect_rejection("Review excluded", reviewed=report)
+        source("drop table public.unmapped_fixture")
+        expect_rejection("Review excluded", reviewed=report)
         source("alter table messages add column future_field text")
         expect_rejection("Schema mismatch")
         source("alter table messages drop column future_field")
@@ -253,9 +256,12 @@ def main():
         source("update approvals set status='rejected' where id=(select id from approvals limit 1)")
         stalled = migrate(*connections, UUID(owner), inspect_only=True)
         assert stalled["waiting_without_pending_decision"] == 1
+        expect_rejection("Unresolved waiting")
         source("update approvals set status='pending' where status='rejected'")
         assert set(legacy["normalized_tables"]) == {"public.runs", "public.approvals"}
-        migrate(*connections, UUID(owner), free_bytes=capacity, commit=True)
+        source("create table public.unmigrated_sample(id int); insert into public.unmigrated_sample values (1)")
+        reviewed = migrate(*connections, UUID(owner), inspect_only=True)
+        migrate(*connections, UUID(owner), free_bytes=capacity, commit=True, reviewed=reviewed)
         assert not target("select id from runs where dispatch_pending or dispatch_claim is not null")
         assert not target("select id from approvals where resume_action is not null")
         print("Verified legacy queue defaults without dispatch or approval replay")

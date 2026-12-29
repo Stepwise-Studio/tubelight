@@ -134,7 +134,10 @@ history. Set `TL_OWNER` to the original profile UUID, not the OIDC subject.
 Run from the repository root.
 
 ```sh
-agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER" --inspect-only
+umask 077
+inventory=$(mktemp)
+agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER" --inspect-only > "$inventory"
+cat "$inventory"
 free_kib=$(cd deploy/portable && docker compose exec -T db df -Pk /var/lib/postgresql/data | awk 'NR==2 {print $4}')
 agent-service/.venv/bin/python deploy/portable/records.py --owner "$TL_OWNER" --free-kib "$free_kib"
 ```
@@ -158,8 +161,12 @@ waiting run with owner-scoped decisions and action receipts. Do not retry
 external work just to clear a stalled run. Other schema differences,
 unexpected owners in linked records, invalid attachment paths and a populated
 destination abort the transfer. Allow disk space for PostgreSQL sorts and WAL.
-After reviewing the dry run, repeat with `--commit-staging` to retain that
-verified copy. For a retry, provision another empty staging database.
+Keep the export frozen. Record a disposition for each excluded table, including
+where to recover its data or how to re-enroll devices. After reviewing the dry
+run, repeat it with `--commit-staging --reviewed-inventory "$inventory"`.
+Staging refuses unresolved waiting runs and requires matching reviewed table
+names and row counts for nonempty exclusions. Counts cannot detect edits that
+preserve row totals. The activation audit still requires its own review. For a retry, provision another empty staging database.
 
 The allowlist in `records.py` covers core workspace, conversation, approval,
 event and memory records. Inventory all other tables separately. Device
