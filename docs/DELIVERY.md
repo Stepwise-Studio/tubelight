@@ -23,6 +23,7 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Revoke and replace a synthetic push registration after restoring the provider. Verify isolation between owners (#57).
 - [ ] Verify independent operator setup and real notification delivery on a signed device. A test realm does not verify production identity-provider backup.
 - [x] Import and audit supported historical runs and approvals with missing queue columns. Detect stalled waiting runs without issuing new decisions (#55).
+- [x] Reject unreviewed or changed exclusion counts and unresolved waiting runs before staging. Verified rollback and reviewed import on a synthetic hosted fixture (#59).
 - [ ] Rehearse a complete frozen hosted export and one-client switch, including records outside the allowlist and external secrets. The [cold backup](../deploy/portable/README.md#cold-backup-and-rollback-for-the-portable-installation) covers portable installations only. Record a separate production result before claiming the live installation has moved.
 
 ## Priority 1 verification

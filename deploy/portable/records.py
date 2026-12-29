@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from uuid import UUID
+from pathlib import Path
 
 import psycopg
 from psycopg import sql
@@ -111,7 +112,7 @@ def excluded_tables(src):
     return excluded
 
 
-def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commit=False):
+def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commit=False, reviewed=None):
     if inspect_only and commit:
         raise ValueError("Inspection cannot commit records")
     with psycopg.connect(source) as src, psycopg.connect(target) as dst:
@@ -160,6 +161,14 @@ def migrate(source, target, owner, *, free_bytes=None, inspect_only=False, commi
             return report
         if type(free_bytes) is not int or free_bytes < required:
             raise ValueError(f"Insufficient staging capacity. Measure at least {required} free bytes on PGDATA.")
+        if commit:
+            if waiting:
+                raise ValueError("Unresolved waiting runs require reconciliation before staging")
+            excluded = report["excluded_source_tables"]
+            if excluded or reviewed is not None:
+                counts = reviewed.get("excluded_source_tables") if isinstance(reviewed, dict) else None
+                if counts != excluded or any(type(n) is not int for n in counts.values()):
+                    raise ValueError("Review excluded tables again with --inspect-only before staging")
         dst.execute("create temporary table imported_profiles (like public.profiles) on commit drop")
         for table in TABLES:
             # Preserve timestamps and existing thread IDs without disabling foreign keys.
@@ -197,15 +206,19 @@ if __name__ == "__main__":
     mode.add_argument("--commit-staging", action="store_true")
     mode.add_argument("--inspect-only", action="store_true")
     parser.add_argument("--free-kib", type=int, help="Current available KiB on the target PostgreSQL volume")
+    parser.add_argument("--reviewed-inventory", help="Reviewed --inspect-only JSON")
     args = parser.parse_args()
+    if args.reviewed_inventory and not args.commit_staging:
+        parser.error("--reviewed-inventory requires --commit-staging")
     try:
         report = migrate(os.environ["TL_SOURCE_DSN"], os.environ["TL_STAGING_DSN"], args.owner,
                          free_bytes=args.free_kib * 1024 if args.free_kib is not None else None,
-                         inspect_only=args.inspect_only, commit=args.commit_staging)
+                         inspect_only=args.inspect_only, commit=args.commit_staging,
+                         reviewed=json.loads(Path(args.reviewed_inventory).read_text()) if args.reviewed_inventory else None)
         if args.inspect_only:
             print(json.dumps(report, sort_keys=True))
             raise SystemExit(0)
-    except ValueError as error:
+    except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
     except psycopg.Error as error:
         # PostgreSQL diagnostics may contain private row contents.
