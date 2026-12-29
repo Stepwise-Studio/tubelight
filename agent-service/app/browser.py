@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 import httpx
 import websockets
 
-from . import config
+from . import config, instabox
 
 log = logging.getLogger(__name__)
 GRANT_S = 20 * 60
@@ -180,6 +180,8 @@ def _docker():
 
 
 def available() -> bool:
+    if instabox.enabled():
+        return True
     try:
         c = _docker()
         c.images.get(config.BROWSER_IMAGE)
@@ -250,26 +252,40 @@ async def _ensure(owner_id: str) -> Browser:
             await _stop(other)
         if not await asyncio.to_thread(available):
             raise Busy("The browser isn't installed on the server yet (docker build -t tubelight-browser agent-service/browser).")
-        container, ip = await asyncio.to_thread(_run, owner_id)
-        base = f"http://{ip}:9223"
-        ws_url = ""
-        async with httpx.AsyncClient() as http:
-            for _ in range(60):
-                try:
-                    ws_url = (await http.get(f"{base}/json/version", timeout=2)).json()["webSocketDebuggerUrl"]
-                    break
-                except Exception:
-                    await asyncio.sleep(0.5)
-        if not ws_url:
-            await asyncio.to_thread(container.remove, force=True)
-            raise Busy("The browser didn't start. Try again.")
-        ws = await websockets.connect(re.sub(r"^ws://[^/]+", f"ws://{ip}:9223", ws_url), max_size=None, ping_interval=None)
-        b = Browser(owner_id, container, Conn(ws))
-        b.conn.handlers.append(lambda m: _on_event(b, m))
-        await b.conn.call("Browser.setDownloadBehavior", {"behavior": "deny"})
-        await b.conn.call("Target.setDiscoverTargets", {"discover": True})
-        pages = [t for t in (await b.conn.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
-        b.spare = pages[0]["targetId"] if pages else ""
+        if instabox.enabled():
+            container = instabox.Session()
+        else:
+            container, ip = await asyncio.to_thread(_run, owner_id)
+        try:
+            if isinstance(container, instabox.Session):
+                port = await container.call("browser", owner=owner_id)
+                tunnel = await container.conn.forward_local_port("127.0.0.1", 0, "127.0.0.1", port)
+                address = f"127.0.0.1:{tunnel.get_port()}"
+            else:
+                address = f"{ip}:9223"
+            ws_url = ""
+            async with httpx.AsyncClient() as http:
+                for _ in range(60):
+                    try:
+                        ws_url = (await http.get(f"http://{address}/json/version", timeout=2)).json()["webSocketDebuggerUrl"]
+                        break
+                    except Exception:
+                        await asyncio.sleep(0.5)
+            if not ws_url:
+                raise Busy("The browser didn't start. Try again.")
+            ws = await websockets.connect(re.sub(r"^ws://[^/]+", f"ws://{address}", ws_url), max_size=None, ping_interval=None)
+            b = Browser(owner_id, container, Conn(ws))
+            b.conn.handlers.append(lambda m: _on_event(b, m))
+            await b.conn.call("Browser.setDownloadBehavior", {"behavior": "deny"})
+            await b.conn.call("Target.setDiscoverTargets", {"discover": True})
+            pages = [t for t in (await b.conn.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
+            b.spare = pages[0]["targetId"] if pages else ""
+        except BaseException:
+            if isinstance(container, instabox.Session):
+                await container.close()
+            else:
+                await asyncio.to_thread(container.remove, force=True)
+            raise
         _browsers[owner_id] = b
         log.info("browser started for %s", owner_id)
         return b
@@ -1082,10 +1098,13 @@ async def attach(owner_id: str, tab: str, name: str, data: bytes) -> dict:
             raise LookupError("No upload box on this page yet: click the page's own add photo / attach button first "
                               "(browser_act), then attach.")
         safe = re.sub(r"[^\w.\- ]", "_", name).strip() or "file"
-        folder = DATA / owner_id / "uploads"
-        folder.mkdir(exist_ok=True)
-        (folder / safe).write_bytes(data)
-        (folder / safe).chmod(0o644)
+        if isinstance(b.browser.container, instabox.Session):
+            await b.browser.container.call("upload", name=safe, content=base64.b64encode(data).decode())
+        else:
+            folder = DATA / owner_id / "uploads"
+            folder.mkdir(exist_ok=True)
+            (folder / safe).write_bytes(data)
+            (folder / safe).chmod(0o644)
         await _point(b, None, f"attaching {safe}")
         await b.cdp("DOM.setFileInputFiles", {"files": [f"/profile/uploads/{safe}"], "backendNodeId": node})
         b.chooser = None
@@ -1214,6 +1233,10 @@ async def _stop(owner_id: str) -> None:
         except Exception:
             pass
 
+        if isinstance(b.container, instabox.Session):
+            await b.container.close()
+            return
+
         def down() -> None:
             try:
                 b.container.wait(timeout=15)
@@ -1238,6 +1261,8 @@ async def close_all() -> None:
 async def sign_out(owner_id: str) -> None:
     """Forget every sign-in: the profile is deleted."""
     await stop(owner_id)
+    if instabox.enabled():
+        await instabox.once("forget", owner=owner_id)
     await asyncio.to_thread(shutil.rmtree, DATA / owner_id, True)
 
 
@@ -1252,7 +1277,8 @@ def _sweep() -> None:
 
 async def loop() -> None:
     """Closes browsers nobody used for IDLE_S (and old preview screenshots)."""
-    await asyncio.to_thread(_sweep)
+    if not instabox.enabled():
+        await asyncio.to_thread(_sweep)
     while True:
         await asyncio.sleep(60)
         for owner, b in list(_browsers.items()):

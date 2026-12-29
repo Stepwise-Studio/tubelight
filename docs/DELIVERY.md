@@ -4,7 +4,7 @@ Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table bel
 
 Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
 
-## Priority 1 progress — open
+## Priority 1 progress — local acceptance passed, integration pending
 
 Passing CI verifies specific scenarios. Keep this priority open until each remaining
 item has evidence. Work in order and preserve the running installation.
@@ -23,13 +23,21 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Revoke and replace a synthetic push registration after restoring the provider. Verify isolation between owners (#57).
 - [x] Exercise the fresh setup CLI in isolation, verify private settings and API-only Firebase configuration, and complete the disposable Keycloak recovery drill.
 - [x] Verified APK v2 signature on the installed Android companion and one tagged silent FCM notification on CPH2805 using the hosted registration. This does not cover portable re-enrollment.
-- [ ] Verify independent operator setup and portable notification delivery after switching a signed device. A test realm does not verify production identity-provider backup.
+- [x] An independent agent installed a fresh archive from the README using standalone Compose v2. Migrations, health, unauthenticated rejection and stable installation ID after restart passed. The setup used a placeholder issuer. The separate authenticated rehearsal below used real Keycloak.
+- [x] A temporary signed Android WebView probe on CPH2805 ran the companion's generated v1 client. It discovered hosted, switched to the restored portable instance, read the session and workspace, registered and checked the device, removed registration and rediscovered the original instance. A USB test bridge supplied the PKCE session and substituted the existing FCM token. Android recorded the distinct portable notification in the installed signed companion. The probe was uninstalled. This verifies the client contract and delivery, not the production app's native server picker or browser redirect.
 - [x] Import and audit supported historical runs and approvals with missing queue columns. Detect stalled waiting runs without issuing new decisions (#55).
 - [x] Rehearsed hosted migrations 0009–0012 with rollback, then committed them. Verified the approval trigger and RPC permissions, zero queued historical actions and HTTP 200 for both dispatch projections from Altare. This is a schema upgrade on the existing hosted database.
 - [x] Moved the hosted API and worker to Altare with the existing database. Checked file hashes, public health, unauthorized session rejection, authenticated Android reads and a single scheduler lock with home stopped. Hosted FCM delivery passed. Home is a manual fallback. A reboot drill and portable migration remain separate.
 - [x] Reject unreviewed or changed exclusion counts and unresolved waiting runs before staging. Verified rollback and reviewed import on a synthetic hosted fixture (#59).
 - [x] Restore a frozen synthetic PostgreSQL dump into a third isolated cluster, verify allowlisted and excluded rows, and preserve the source during staging. Companion tests separately simulate a same-owner server switch and rollback with offline queues.
-- [ ] Rehearse a complete frozen hosted export and one-client switch, including records outside the allowlist and external secrets. The [cold backup](../deploy/portable/README.md#cold-backup-and-rollback-for-the-portable-installation) covers portable installations only. Record a separate production result before claiming the live installation has moved.
+- [x] Restored a consistent hosted application snapshot into disposable PostgreSQL. Checked all 16 supported tables including 751 messages and 28 objects (six referenced by messages). Retained the excluded checkpoint, store, migration and push rows in the temporary source for review. Disabled schedules and cancelled one rejected orphan only on the isolated copy. Verified activation, Keycloak PKCE, workspace, message history and the Android switch above. Compared hashes of separately restored hosted files and private settings, exercised the encryption key offline and sent via Firebase. Destroyed the temporary copies.
+- [x] Altare served the public API with one scheduler lock and home stopped. The on-demand InstaBox smoke test verified non-root Node execution, workspace reopen, restricted network access and allowed and denied Chromium navigation.
+
+The hosted database stayed online. This rehearsal used a fixed database snapshot
+and rechecked object versions, with a separate file copy. It did not migrate
+production off Supabase, restore a production identity provider or simulate an
+atomic shutdown of all external services. For a real move follow
+[the recovery procedure](RECOVERY.md) and capture a fresh quiesced backup.
 
 ## Priority 1 verification
 

@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
-from . import automations, brief, computers, db, files, followups, graph, knowledge, learn, llm, mem, memory, mind, phone, sandbox
+from . import instabox, automations, brief, computers, db, files, followups, graph, knowledge, learn, llm, mem, memory, mind, phone, sandbox
 
 log = logging.getLogger(__name__)
 tasks: dict[str, set[asyncio.Task]] = {}
@@ -293,7 +293,7 @@ async def cancel(run: dict[str, Any]) -> None:
     if run["status"] in ("running", "waiting_approval"):
         await db.update("approvals", {"run_id": f"eq.{run['id']}", "status": "eq.pending"}, {"status": "expired"})
         await _finish(run["id"], run["owner_id"], run["thread_id"], "cancelled")
-        sandbox.cleanup_workdir(run["id"])
+        await sandbox.cleanup(run["id"])
 
 
 def _spawn(run_id: str, coro) -> None:
@@ -333,7 +333,7 @@ async def _supersede(thread_id: str) -> None:
     stale = await db.update("runs", {"thread_id": f"eq.{thread_id}", "status": "eq.waiting_approval"},
                             {"status": "cancelled", "error": "Superseded by a newer message.", "ended_at": db.now()})
     for r in stale:
-        sandbox.cleanup_workdir(r["id"])
+        await sandbox.cleanup(r["id"])
         await db.broadcast(thread_id, "status", {"run_id": r["id"], "teammate_id": r["teammate_id"], "state": "idle"})
 
 
@@ -342,7 +342,7 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
     ctx: graph.RunCtx | None = None
     active, paused = None, False
     try:
-        async with _locks.setdefault(thread_id, asyncio.Lock()), asyncio.timeout(RUN_TIMEOUT_S):
+        async with _locks.setdefault(thread_id, asyncio.Lock()), instabox.run_timeout(RUN_TIMEOUT_S):
             ctx = await load_ctx(run_id, owner_id, thread_id, trigger, event_type)
             app = graph.build(ctx, memory.checkpointer)
             cfg = {"configurable": {"thread_id": thread_id}, "recursion_limit": 100}
@@ -417,4 +417,4 @@ async def _execute(run_id: str, owner_id: str, thread_id: str, trigger: str, gra
                 await db.activity(owner_id, "sandbox", "diff", run_id=run_id, thread_id=thread_id,
                                   teammate_id=tm_id, output={"diff": diff})
         if not paused:  # the workdir outlives an approval pause (git_push needs it)
-            sandbox.cleanup_workdir(run_id)
+            await sandbox.cleanup(run_id)

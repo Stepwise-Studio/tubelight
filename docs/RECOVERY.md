@@ -91,3 +91,35 @@ The standby's local files become stale as soon as the primary accepts writes.
   lock. Point only the API hostname's proxied CNAME back at the original tunnel.
   Verify an authenticated client read and check for errors during propagation.
   Do not undo additive database migrations as part of a routing rollback.
+
+### Optional InstaBox execution worker
+
+Keep the API, scheduler, database and notification credentials on the primary
+installation. Use a dedicated machine with Docker, Bash and uv. From
+`agent-service/`, upload the following tree to `/data/home/.tl-worker/` over
+the provider's authenticated SSH connection, preserving relative paths.
+
+```text
+app/{__init__,config,sandbox,browser,worker,instabox}.py
+browser/Dockerfile
+sandbox/Dockerfile
+deploy/{instabox-setup.sh,squid.conf}
+```
+
+Run `bash deploy/instabox-setup.sh` there. It builds both images, checks the
+internal networks and starts the shared egress proxy. Never publish Docker or
+Chromium debugging ports. Set `TL_INSTABOX_MACHINE` (machine ID) and
+`TL_INSTABOX_KEY` in the API's private environment only. Protect the key as
+machine administration access. Run `python -m scripts.worker_check` in the
+API environment before restarting the service. This explicitly wakes the VM
+and checks Node isolation, workspace resume, proxy access and browser policy.
+Normal health checks report configuration without waking the machine.
+
+Worker data lives under `.tl-worker/data`. Profiles start fresh. Back up this
+directory separately with the worker idle. An API backup alone cannot restore
+those files. Agent runs can wait through provider cooldowns before dispatch.
+That wait is process-local. Inspect interrupted jobs before retrying because
+a lost connection does not prove the command failed. There is no automatic
+replay or failover to the home machine. To revert, drain jobs, stop the primary,
+reconcile files and restore the previous environment and release together.
+Keep exactly one scheduler active.
