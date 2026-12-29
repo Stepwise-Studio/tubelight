@@ -1,6 +1,6 @@
 # Portable server preview
 
-This profile is for testing on a separate machine or disposable installation. The current Android sign-in flow still uses Supabase. Use the standalone desktop profile for private single-device use.
+This profile is for testing on a separate machine or disposable installation. The Android companion supports hosted sign-in and portable OAuth with a separate public client. Use the standalone desktop profile for private single-device use.
 
 ## Prerequisites
 
@@ -26,13 +26,17 @@ Upgrade the API before the companion. Portable push defaults off. To opt in, set
 `TL_PORTABLE_PUSH=1` in Compose and build the companion with
 `EXPO_PUBLIC_PORTABLE_PUSH=1`. Enable notifications in Profile. Delivery sends
 device tokens and notification payloads to Expo or Firebase. Configure delivery
-credentials separately on the destination. After restore, turn notifications off
+credentials separately on the destination. For direct Android delivery supply
+`TL_FCM_SERVICE_ACCOUNT_B64` to Compose from a private secret store. Its value
+is the base64-encoded Firebase service account JSON for the signed app’s project.
+Base64 provides no secrecy. Keep it out of client builds and logs. If stored in
+the installation .env, it also travels in the cold backup. After restore, turn notifications off
 and back on while online to renew registration. The recovery test uses synthetic
 tokens and verifies registration only.
 
 ## Stopping
 
-Run `docker compose down` to stop the services and retain volumes. Never use volume deletion as an upgrade procedure. Importing existing hosted data, turnkey owner provisioning, mobile OAuth login and resumable realtime delivery remain release gates.
+Run `docker compose down` to stop the services and retain volumes. Never use volume deletion as an upgrade procedure. Importing existing hosted data, turnkey owner provisioning, signed-device validation and resumable realtime delivery remain release gates.
 
 ## Test Keycloak session revocation
 
@@ -174,6 +178,29 @@ pairings, push tokens, checkpoints, auth identities, object bytes and secrets
 are outside the transfer. Reconcile owner mappings, pending runs, automations
 and every attachment before starting workers. Never point the staging command
 at a live installation. Preserve the original installation for rollback.
+
+### One-client migration rehearsal
+
+1. Keep the original installation available for rollback. Pause writers, scheduled
+   work and clients. Resolve pending actions against receipts before freezing.
+   Store the database archive, object export and private configuration separately.
+   Confirm an isolated restore can read excluded tables before importing records.
+2. Record each excluded table’s disposition and owner. Inventory the issuer,
+   OAuth client, signing keys, Vault encryption key, push and model credentials by
+   reference only. Recover the matching keys from protected storage and check a
+   known encrypted entry. A database dump alone cannot restore external secrets.
+3. Complete the attachment and activation checks below. Use one signed test phone.
+   Drain its old outbox before switching. Confirm the installation ID, sign in,
+   compare the original profile, history and attachment bytes, and verify that
+   another account cannot read them. Keep other clients and automation paused.
+4. Register notifications and verify a harmless test arrives exactly once.
+   Disable notifications and sign out while online. Stop the target before
+   restoring the original address. Reconnect to the original installation,
+   check history again and verify that no queued writes crossed installations.
+   Reconcile any writes on the target before resuming service.
+
+Record the release, installation IDs, operator, time and results in a private
+change log. Keep tokens, keys and message contents out of that log.
 
 ### Transfer a frozen attachment export
 

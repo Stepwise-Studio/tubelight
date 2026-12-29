@@ -39,7 +39,7 @@ def cluster(socket):
         def sql(query):
             return docker("exec", "-i", cid, "psql", "-XqAt", "-U", "postgres", "-v", "ON_ERROR_STOP=1",
                           data=query.encode()).decode()
-        yield sql
+        yield sql, cid
     finally:
         docker("rm", "-f", cid)
 
@@ -176,7 +176,8 @@ def main():
     migrations = sorted((ROOT / "supabase/migrations").glob("*.sql"))
     schema = (ROOT / "agent-service/app/memory_schema.sql").read_text()
     memory = "set search_path=langgraph,public,extensions;" + schema
-    with TemporaryDirectory() as tmp, cluster(tmp + "/src") as source, cluster(tmp + "/dst") as target:
+    with (TemporaryDirectory() as tmp, cluster(tmp + "/src") as (source, original_id),
+          cluster(tmp + "/dst") as (target, _), cluster(tmp + "/archive") as (restored, archive_id)):
         source(fixture["BOOT"])
         for migration in migrations:
             source(migration.read_text())
@@ -260,6 +261,21 @@ def main():
         source("update approvals set status='pending' where status='rejected'")
         assert set(legacy["normalized_tables"]) == {"public.runs", "public.approvals"}
         source("create table public.unmigrated_sample(id int); insert into public.unmigrated_sample values (1)")
+        # Stop writes and restore the entire hosted fixture, including excluded rows,
+        # before attempting the portable projection. Only the isolated copy is mutated.
+        source("alter database postgres set default_transaction_read_only = on")
+        assert source("show transaction_read_only").strip() == "on"
+        dump = docker("exec", original_id, "pg_dump", "-Fc", "-U", "postgres", "postgres")
+        restored("create role authenticated")
+        docker("exec", "-i", archive_id, "pg_restore", "--exit-on-error", "--single-transaction",
+               "-U", "postgres", "-d", "postgres", data=dump)
+        frozen = source
+        for table in (*TABLES, "public.unmigrated_sample", "auth.users", "storage.buckets"):
+            rows = f"select to_jsonb(t)::text from {table} t order by 1"
+            assert frozen(rows) == restored(rows), table
+        source = restored
+        connections[0] = f"host={tmp}/archive user=postgres dbname=postgres"
+        print("Verified frozen hosted dump and isolated restore including excluded records")
         reviewed = migrate(*connections, UUID(owner), inspect_only=True)
         migrate(*connections, UUID(owner), free_bytes=capacity, commit=True, reviewed=reviewed)
         assert not target("select id from runs where dispatch_pending or dispatch_claim is not null")
@@ -285,6 +301,8 @@ def main():
                 raise RuntimeError(f"Mismatch in {table}")
             count += len(original.splitlines())
         check_attachments(source, target, connections)
+        assert frozen("select id from public.unmigrated_sample").strip() == "1"
+        assert frozen("select count(*) from approvals where status='pending'").strip() == "2"
         target(f"""
         begin;
         set role tl_records;

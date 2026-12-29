@@ -21,9 +21,11 @@ item has evidence. Work in order and preserve the running installation.
 - [x] Recreate the test identity provider from a stopped database, authenticate with the next unused code, reject replay, revoke the old pairing and redeem a replacement. The two-stage test passed locally (#54).
 - [x] Separate source and target CI runners passed recovery on #56 at 73396ae.
 - [x] Revoke and replace a synthetic push registration after restoring the provider. Verify isolation between owners (#57).
+- [x] Exercise the fresh setup CLI in isolation, verify private settings and API-only Firebase configuration, and complete the disposable Keycloak recovery drill.
 - [ ] Verify independent operator setup and real notification delivery on a signed device. A test realm does not verify production identity-provider backup.
 - [x] Import and audit supported historical runs and approvals with missing queue columns. Detect stalled waiting runs without issuing new decisions (#55).
 - [x] Reject unreviewed or changed exclusion counts and unresolved waiting runs before staging. Verified rollback and reviewed import on a synthetic hosted fixture (#59).
+- [x] Restore a frozen synthetic PostgreSQL dump into a third isolated cluster, verify allowlisted and excluded rows, and preserve the source during staging. Companion tests separately simulate a same-owner server switch and rollback with offline queues.
 - [ ] Rehearse a complete frozen hosted export and one-client switch, including records outside the allowlist and external secrets. The [cold backup](../deploy/portable/README.md#cold-backup-and-rollback-for-the-portable-installation) covers portable installations only. Record a separate production result before claiming the live installation has moved.
 
 ## Priority 1 verification

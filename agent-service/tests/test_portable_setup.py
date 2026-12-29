@@ -38,3 +38,24 @@ def test_bad_restore_map_leaves_no_configuration(tmp_path, mapping):
     with pytest.raises(ValueError):
         setup(path, mapping)
     assert not path.exists()
+
+
+def test_firebase_credential_only_reaches_api(tmp_path):
+    import os
+    import shutil
+    import subprocess
+
+    root = Path(__file__).parents[2] / "deploy/portable"
+    path = tmp_path / ".env"
+    setup(path)
+    command = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]
+    for value in ("", "synthetic-key"):
+        env = {k: os.environ[k] for k in ("PATH", "HOME")}
+        if value:
+            env["TL_FCM_SERVICE_ACCOUNT_B64"] = value
+        data = json.loads(subprocess.check_output(
+            [*command, "--env-file", str(path), "config", "--format", "json"], cwd=root, env=env))
+        services = data["services"]
+        assert services["api"]["environment"]["FCM_SERVICE_ACCOUNT_B64"] == value
+        assert all("FCM_SERVICE_ACCOUNT_B64" not in service.get("environment", {})
+                   for name, service in services.items() if name != "api")

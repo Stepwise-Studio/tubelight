@@ -69,6 +69,7 @@ services:
       TL_OAUTH_CLIENT_SECRET: ${TL_OAUTH_CLIENT_SECRET:?configure OAuth}
       TL_OAUTH_OWNERS: ${TL_OAUTH_OWNERS:?run setup.py}
       TL_PORTABLE_PUSH: ${TL_PORTABLE_PUSH:-0}
+      FCM_SERVICE_ACCOUNT_B64: ${TL_FCM_SERVICE_ACCOUNT_B64:-}
       TL_RECORD_SOCKET: /run/tubelight/records.sock
       TL_LINK_SECRET: ${TL_LINK_SECRET:?run setup.py}
       ATTACHMENT_LINK_KEY: ${ATTACHMENT_LINK_KEY:?run setup.py}
