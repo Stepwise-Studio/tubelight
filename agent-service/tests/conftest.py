@@ -76,7 +76,7 @@ class FakeDB:
             duplicate = table == "project_members" and any(
                 existing.get("project_id") == row.get("project_id") and
                 existing.get("teammate_id") == row.get("teammate_id") for existing in self.tables.get(table, []))
-            if table == "threads":
+            if table in ("threads", "events") and "id" in row:
                 duplicate = bool(self.rows(table, id=row["id"]))
             if ignore_duplicates and duplicate:
                 continue

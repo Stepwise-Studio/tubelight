@@ -94,12 +94,28 @@ async def _resumable(run: dict[str, Any]) -> bool:
     """A chat request cut off by a restart in the last 15 minutes, stopped while a teammate was thinking or reading:
     safe to go on from its last checkpoint. Never one stopped inside an action (it could happen twice)."""
     started = datetime.fromisoformat(run["started_at"]) if run.get("started_at") else None
-    if run["trigger"] != "message" or not started or datetime.now(UTC) - started > timedelta(minutes=15):
+    if run["trigger"] not in ("message", "schedule", "event") or not started or datetime.now(UTC) - started > timedelta(minutes=15):
         return False
     ctx = await load_ctx(run["id"], run["owner_id"], run["thread_id"], run["trigger"], None)
     state = await graph.build(ctx, memory.checkpointer).aget_state({"configurable": {"thread_id": run["thread_id"]}})
     if state.values.get("run_id") != run["id"] or not state.next or state.interrupts:
         return False
+    if run["trigger"] != "message":
+        # A scheduled action can have external effects. Only resume at the
+        # initial input checkpoint, never from an ambiguous tool invocation.
+        messages = state.values.get("messages") or []
+        if (tuple(state.next) != ("router",) or not messages or
+                messages[-1].id != f"automation:{run['id']}"):
+            return False
+        from . import events
+        event = await db.one("events", {"id": f"eq.{run['id']}", "owner_id": f"eq.{run['owner_id']}"})
+        if not event or not event.get("rule_id"):
+            return False
+        rule = await db.one("event_rules", {"id": f"eq.{event['rule_id']}", "owner_id": f"eq.{run['owner_id']}",
+                                            "enabled": "eq.true"})
+        if not rule or events._revision(rule) != event["payload"].get("_tl_revision"):
+            return False
+        run["event_type"] = f"automation:{rule['name']}"
     # A crash between publishing a reply and saving its graph node must never
     # replay that node. Each completed reply carries the same ID in both stores.
     replies = await db.select("messages", {
@@ -167,6 +183,11 @@ async def sweep_orphans() -> None:
                 run["dispatch_pending"] = True
             if run.get("dispatch_pending"):
                 started = datetime.fromisoformat(run["started_at"])
+                if run["trigger"] in ("schedule", "event") and datetime.now(UTC) - started <= timedelta(minutes=15):
+                    from . import events
+                    event = await db.one("events", {"id": f"eq.{run['id']}", "owner_id": f"eq.{run['owner_id']}"})
+                    if event and await events.recover_event(event, run):
+                        continue
                 if run["trigger"] == "message" and datetime.now(UTC) - started <= timedelta(minutes=15):
                     message = await db.one("messages", {"id": f"eq.{run['id']}", "run_id": f"eq.{run['id']}",
                         "owner_id": f"eq.{run['owner_id']}", "thread_id": f"eq.{run['thread_id']}",
@@ -176,7 +197,7 @@ async def sweep_orphans() -> None:
                         continue
             elif await _resumable(run):
                 log.info("resuming run %s after a restart", run["id"])
-                _spawn(run["id"], _execute(run["id"], run["owner_id"], run["thread_id"], run["trigger"], None))
+                _spawn(run["id"], _execute(run["id"], run["owner_id"], run["thread_id"], run["trigger"], None, run.get("event_type")))
                 continue
         except _STORAGE_ERRORS:
             # A failed lookup is not evidence that a message or checkpoint is missing.
@@ -211,13 +232,16 @@ async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str]
                 lead: str | None = None,
                 trigger: str = "message", teammate_id: str | None = None, event_type: str | None = None,
                 sender: str | None = None, message_id: str | None = None, only_apps: list[str] | None = None,
-                initial_run_id: str | None = None) -> str:
+                initial_run_id: str | None = None, automation_id: str | None = None) -> str:
     """Insert a runs row and start the graph in the background. Returns run_id."""
     # For keyed sends the server-generated message UUID doubles as the initial
     # run's primary key. Only its insert winner may spawn the graph. Explicit
     # /retry requests still get a fresh run, even for the same message.
     row = {"owner_id": owner_id, "thread_id": thread_id, "trigger": trigger,
            "teammate_id": teammate_id, "status": "running"}
+    if automation_id:
+        initial_run_id = automation_id
+        row["dispatch_pending"] = True
     if initial_run_id:
         row["id"] = initial_run_id
     try:
@@ -228,7 +252,7 @@ async def start(owner_id: str, thread_id: str, text: str, *, mentions: list[str]
             return initial_run_id
         raise
     await launch(run["id"], owner_id, thread_id, text, mentions=mentions, apps=apps, lead=lead, trigger=trigger,
-                 teammate_id=teammate_id, event_type=event_type, sender=sender, message_id=message_id, only_apps=only_apps)
+                 teammate_id=teammate_id, event_type=event_type, sender=sender, message_id=message_id, only_apps=only_apps, claim=bool(automation_id))
     return run["id"]
 
 
@@ -241,7 +265,7 @@ async def launch(run_id: str, owner_id: str, thread_id: str, text: str, *, menti
     # evidence there, not orders ("everyone roast @dev" is for the whole group).
     queue = [teammate_id] if teammate_id else []
     # With the message's id, a retry replaces the failed attempt's copy in the history instead of adding a second one.
-    kw: dict[str, Any] = {"id": f"user:{message_id}"} if message_id else {}
+    kw: dict[str, Any] = {"id": f"user:{message_id}"} if message_id else ({"id": f"automation:{run_id}"} if claim else {})
     # apps: lent for this request; lead: who speaks first (a fired follow-up's owner); only_apps: an automation's
     # runs may use just the apps it was given (graph.RunCtx.scope)
     if apps or lead or only_apps is not None:

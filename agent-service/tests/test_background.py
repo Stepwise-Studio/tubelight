@@ -28,7 +28,7 @@ async def test_session_loss_cancels_workers(monkeypatch):
 async def offline(monkeypatch):
     for module, name in [(main.vault, "reconcile_uploads"), (main.memory, "init"), (main.memory, "close"), (main.mem, "setup"),
                          (main.runs, "sweep_orphans"), (main.usage, "flush"), (main, "_warm_catalog"),
-                         (main.push, "recover"), (main.push, "shutdown"), (main.events, "schedule_loop")]:
+                         (main.push, "recover"), (main.push, "shutdown"), (main.events, "recover_received"), (main.events, "schedule_loop")]:
         monkeypatch.setattr(module, name, AsyncMock(), raising=False)
     for module, name in [(main.sandbox, "available"), (main.browser, "available"), (main.mem, "ready")]:
         monkeypatch.setattr(module, name, lambda: False)
@@ -65,6 +65,7 @@ async def test_session_override_excludes_second_owner_then_releases(offline, mon
     async with main.lifespan(main.app):
         main.push.recover.assert_awaited_once()
         main.runs.sweep_orphans.assert_awaited_once()
+        main.events.recover_received.assert_awaited_once()
         with pytest.raises(RuntimeError, match="Another server"):
             async with background.ownership(dsn, []):
                 pytest.fail("duplicate owner")

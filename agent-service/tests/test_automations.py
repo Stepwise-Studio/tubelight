@@ -104,7 +104,11 @@ async def test_app_event_automation_runs_on_the_webhook_with_its_keyword_filter(
     r = await api.post("/composio/webhook", content=json.dumps(hook("abc@acme.com")), headers=headers)
     await settle()
     assert r.json()["fired"] == 1 and "abc@acme.com" in fake.calls[-1][-1].content
-    r = await api.post("/composio/webhook", content=json.dumps(hook("someone@else.com")), headers=headers)
+    replay = await api.post("/composio/webhook", content=json.dumps(hook("abc@acme.com")), headers=headers)
+    assert replay.json()["fired"] == 0 and len(fdb.rows("runs")) == 1
+    assert "_tl_revision" not in fake.calls[-1][-1].content
+    r = await api.post("/composio/webhook", content=json.dumps(hook("someone@else.com")),
+                       headers={**headers, "webhook-id": "msg_2"})
     assert r.json()["fired"] == 0  # the keyword filter held it back
 
     rule = rule_of(fdb)
@@ -274,3 +278,54 @@ async def test_bad_schedule_does_not_starve_later_rules(env):
         await events.tick(day(2, 8, 1))
         await settle()
     assert [event["rule_id"] for event in fdb.rows("events", type="schedule")] == [good["id"]]
+
+
+async def test_recovery_does_not_execute_edited_or_disabled_rules(env):
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "email")
+    rule = await automations.create(OWNER, ivy, None, name="Daily", instructions="Read mail",
+                                    cron="0 8 * * *", tz="UTC", when="daily")
+    for i, change in enumerate(({"instructions": "Different request"}, {"enabled": False})):
+        event = await events._occurrence(rule_of(fdb), "schedule", "schedule", {}, str(i))
+        await events.db.update("event_rules", {"id": f"eq.{rule['id']}"}, change)
+        await events.recover_received()
+        assert fdb.rows("events", id=event["id"])[0]["status"] == "error"
+    assert not fake.calls and not fdb.rows("runs")
+
+
+async def test_cancelled_automation_is_not_replayed_on_restart(env, monkeypatch):
+    from app import runs
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "email")
+    await automations.create(OWNER, ivy, None, name="Daily", instructions="Read mail",
+                             cron="0 8 * * *", tz="UTC", when="daily")
+    with monkeypatch.context() as patch:
+        patch.setattr(runs, "_spawn", lambda run_id, coro: coro.close())
+        await events.tick(day(2, 8, 1))
+    [run] = fdb.rows("runs")
+    await runs.cancel(run)
+    await runs.sweep_orphans()
+    await events.recover_received()
+    await events.tick(day(2, 8, 2))
+    await settle()
+    assert len(fdb.rows("runs")) == 1 and fdb.rows("runs")[0]["status"] == "cancelled"
+    assert not fake.calls
+
+
+async def test_app_recovery_rechecks_keywords_and_preserves_scope(env):
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "email")
+    rule = await fdb.insert("event_rules", {"owner_id": OWNER, "teammate_id": ivy["id"],
+        "name": "Mail", "enabled": True, "event_type": "app", "max_per_hour": 4,
+        "match": {"contains": ["invoice"], "toolkits": ["gmail"], "tz": "UTC"}})
+    for subject in ("invoice", "unrelated"):
+        await events._occurrence(rule, "mail", "gmail", {"subject": subject}, subject)
+    fake.script = [ai("New invoice")]
+    await events.recover_received()
+    await settle()
+    await events.recover_received()
+    assert sorted(row["status"] for row in fdb.rows("events")) == ["ignored", "routed"]
+    assert len(fake.calls) == 1
+    request = fake.calls[0][-1]
+    assert "invoice" in request.content and "_tl_revision" not in request.content
+    assert request.additional_kwargs["only_apps"] == ["gmail"]

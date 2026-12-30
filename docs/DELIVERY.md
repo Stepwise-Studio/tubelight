@@ -1,6 +1,6 @@
 # Release readiness
 
-Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table below tracks historical phase IDs. Distribution is the final step. The next priority is agent runtime reliability.
+Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table below tracks historical phase IDs. Distribution is the final step. The next priority is model access.
 
 Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
 
@@ -61,10 +61,29 @@ do not satisfy those release checks.
 Reopened #15 pending device verification of working and approval feedback.
 The earlier fixture covered attachments and gestures.
 
-Priority 2 is in progress. Reproduced a malformed activation timestamp blocking
-later schedules. The regression test now verifies that the healthy rule runs
-once across two ticks. Next verify interrupted automation dispatch between
-event insertion and run creation, including ambiguous external outcomes.
+## Priority 2 runtime verification — complete
+
+Altare passed public health and unauthorized session checks with one scheduler lock after deployment. The runtime drills used disposable stores. A physical phone was unavailable during this rollout.
+
+| Scenario | Local evidence |
+| --- | --- |
+| Direct and group chat | Keyed retry, concurrent sends, group routing, interrupted stream retry, checkpoint recovery and cancellation before execution |
+| Tool approvals | Competing answers, expiry races, persisted answer recovery and refusal to replay an uncertain privileged action |
+| Memory | PostgreSQL with pgvector, replacement of a fact, recall after reopening the pool, owner isolation, evidence and profile preservation |
+| Scheduled and app automations | Malformed rule isolation, duplicate deliveries, keyword and app scope checks, changed rules and cancellation |
+| Restart boundaries | Reconnected PostgreSQL checkpoints after event creation, run insertion, claim, claim release and lost routing receipt. Each case produced one run and one reply. |
+
+Run `bash agent-service/scripts/check_core.sh` with the service environment active.
+PostgREST integration checks submit five simultaneous copies of one occurrence.
+The graph tests use scripted models and simulated external actions. The tests
+do not send mail or make purchases.
+
+Only newly marked schedule and app events qualify for recovery. The startup
+owner checks the last 15 minutes and rejects changed or disabled rules.
+Schedule slots and signed webhook delivery IDs are scoped to the rule and
+owner. Webhooks without a stable delivery ID cannot be deduplicated across
+requests. If execution may have reached a tool, inspect its external receipt
+before retrying manually. Never infer failure from a missing response.
 
 ## Priority 1 verification
 

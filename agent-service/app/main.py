@@ -85,6 +85,7 @@ async def lifespan(_: FastAPI):
                         await vault.reconcile_uploads()
                         await push.recover()
                         await runs.sweep_orphans()
+                        await events.recover_received()
 
                     workers.append(asyncio.create_task(recover()))
                     await workers[-1]
@@ -1010,7 +1011,7 @@ async def composio_webhook(request: Request):
     if not trigger_id or not owner or not await db.one("profiles", {"id": f"eq.{owner}", "select": "id"}):
         return {"ok": True, "fired": 0}
     fired = await events.receive_app(owner, trigger_id, ev.get("trigger_slug") or "", ev.get("toolkit_slug") or "",
-                                     ev.get("payload") or {})
+                                     ev.get("payload") or {}, delivery_id=h.get("webhook-id"))
     return {"ok": True, "fired": fired}
 
 

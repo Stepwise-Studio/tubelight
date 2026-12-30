@@ -15,7 +15,7 @@ from scripts.restore_drill import BOOT, IMAGE, OWNERS, ROOT, SEED, docker
 
 
 async def exercise(base, pg):
-    from app import db, main, runs
+    from app import db, events, main, runs
     from app.auth import current_user
 
     launched = []
@@ -95,6 +95,16 @@ async def exercise(base, pg):
             assert not await db.update("runs", {**key, "dispatch_claim": "eq." + token},
                                        {"dispatch_claim": None})
             assert (await db.one("runs", key))["dispatch_claim"] == replacement
+            rule = await db.insert("event_rules", {"owner_id": OWNERS[0], "name": "Recovery",
+                "teammate_id": data["teammates"][0]["id"], "event_type": "schedule", "match": {"tz": "UTC"}})
+            occurrences = await asyncio.gather(*(events._occurrence(rule, "schedule", "schedule",
+                {"slot": "sample"}, "sample") for _ in range(5)))
+            [event] = [item for item in occurrences if item]
+            await events.recover_received()
+            await events.recover_received()
+            assert launched.count(event["id"]) == 1
+            assert (await db.one("events", {"id": "eq." + event["id"]}))["run_id"] == event["id"]
+            print("PASS concurrent schedule receipts and single recovery")
             print("PASS dispatch recovery and rejection of stale worker claims")
             print("PASS owner isolation, workspace, read receipts, approvals, 10 concurrent sends, 1 run and history cursor")
 
@@ -142,6 +152,13 @@ def main():
         else:
             raise RuntimeError("Disposable PostgREST did not start")
         asyncio.run(exercise(base.removesuffix("/rest/v1"), pg))
+        docker("exec", pg, "createdb", "-U", "postgres", "runtime_memory")
+        docker("exec", pg, "psql", "-U", "postgres", "-d", "runtime_memory", "-v", "ON_ERROR_STOP=1",
+               "-c", "CREATE EXTENSION vector")
+        subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_mem.py", "tests/test_mind.py",
+                        "tests/test_standalone.py", "tests/test_push_recovery.py"],
+                       env={**os.environ, "TL_TEST_PG": f"host={socket} user=postgres dbname=runtime_memory"},
+                       cwd=ROOT / "agent-service", check=True)
         subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_checkpoint_restart.py", "tests/test_background.py"],
                        env={**os.environ, "TL_TEST_PG": f"host={socket} user=postgres dbname=postgres"},
                        cwd=ROOT / "agent-service", check=True)

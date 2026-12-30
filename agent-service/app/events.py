@@ -1,10 +1,12 @@
 """Webhook events, rule matching, rate limits and the cron scheduler."""
 import asyncio
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from croniter import croniter
@@ -79,7 +81,57 @@ async def _since(rule: dict[str, Any], event_id: str, tz: str) -> str:
             "never repeat what you told them before.")
 
 
-async def fire(rule: dict[str, Any], event: dict[str, Any]) -> str:
+def _revision(rule):
+    fields = ("id", "owner_id", "teammate_id", "project_id", "name", "instructions",
+              "event_type", "match", "max_per_hour")
+    return hashlib.sha256(json.dumps({k: rule.get(k) for k in fields}, sort_keys=True).encode()).hexdigest()
+
+
+async def recover_event(event, run=None):
+    """Only reissue inputs that never crossed the durable dispatch boundary."""
+    from . import automations
+
+    owner = event["owner_id"]
+    eid = event["id"]
+    revision = event["payload"].get("_tl_revision")
+    if not revision or not event.get("rule_id"):
+        return False
+    match = {"id": f"eq.{eid}", "owner_id": f"eq.{owner}"}
+    if run is None:
+        existing = await db.one("runs", match)
+        if existing:
+            # The event update may have lost its response. Never restart a completed action.
+            await db.update("events", match, {"status": "routed", "run_id": eid})
+            return True
+    rule = await db.one("event_rules", {"id": f"eq.{event['rule_id']}", "owner_id": f"eq.{owner}",
+                                        "enabled": "eq.true"})
+    if not rule or rule["event_type"] not in ("schedule", "app") or _revision(rule) != revision:
+        await db.update("events", match, {"status": "error"})
+        return False
+    if run is None:
+        if rule["event_type"] == "app" and not automations.keywords_match(rule, _payload(event)):
+            await db.update("events", match, {"status": "ignored"})
+            return False
+        if await rate_limited(rule):
+            await db.update("events", match, {"status": "rate_limited"})
+            return False
+    await fire(rule, event, pending=run)
+    return True
+
+
+async def recover_received():
+    since = (datetime.now(UTC) - timedelta(minutes=15)).isoformat()
+    for event in await runs._recovery_rows("events", {"status": "eq.received", "created_at": f"gte.{since}",
+                                                      "rule_id": "not.is.null"}, "created_at"):
+        if isinstance(event.get("payload"), dict):
+            await recover_event(event)
+
+
+def _payload(event):
+    return {k: v for k, v in event["payload"].items() if k != "_tl_revision"}
+
+
+async def fire(rule: dict[str, Any], event: dict[str, Any], *, pending=None) -> str:
     """Start the teammate's run in the rule's thread. Returns run_id. Automations (schedule and app rules) post
     nothing up front: their reply carries the automation's name, and a QUIET reply posts nothing at all."""
     thread_id = f"proj:{rule['project_id']}" if rule.get("project_id") else f"dm:{rule['teammate_id']}"
@@ -95,11 +147,19 @@ async def fire(rule: dict[str, Any], event: dict[str, Any]) -> str:
         text = (f"[Automation: {rule['name']}, {(rule.get('match') or {}).get('when') or rule['event_type']}]\n{late}"
                 f"Your standing instructions: {rule.get('instructions') or 'Tell them what matters, briefly.'}\n"
                 f"{await _since(rule, event['id'], tz)}"
-                + (f"\nThe event:\n```json\n{json.dumps(event['payload'], indent=1, default=str)[:6000]}\n```"
+                + (f"\nThe event:\n```json\n{json.dumps(_payload(event), indent=1, default=str)[:6000]}\n```"
                    if rule["event_type"] == "app" else "") + CRAFT + QUIET)
-        run_id = await runs.start(rule["owner_id"], thread_id, text, trigger="schedule" if rule["event_type"] == "schedule" else "event",
-                                  teammate_id=rule["teammate_id"], event_type=f"automation:{rule['name']}", sender="automation",
-                                  only_apps=(rule.get("match") or {}).get("toolkits"))
+        args = dict(trigger="schedule" if rule["event_type"] == "schedule" else "event",
+                    teammate_id=rule["teammate_id"], event_type=f"automation:{rule['name']}", sender="automation",
+                    only_apps=(rule.get("match") or {}).get("toolkits"))
+        if pending is not None:
+            run_id = pending["id"]
+            if pending["thread_id"] != thread_id or pending["trigger"] != args["trigger"]:
+                raise ValueError("Automation dispatch target changed")
+            await runs.launch(run_id, rule["owner_id"], thread_id, text, claim=True, **args)
+        else:
+            run_id = await runs.start(rule["owner_id"], thread_id, text, **args,
+                                      automation_id=event["id"] if "_tl_revision" in event["payload"] else None)
         await db.update("events", {"id": f"eq.{event['id']}"}, {"status": "routed", "rule_id": rule["id"], "run_id": run_id})
         await db.activity(rule["owner_id"], "event", event["type"], run_id=run_id, thread_id=thread_id,
                           teammate_id=rule["teammate_id"], input={"event_id": event["id"], "rule_id": rule["id"]})
@@ -122,7 +182,20 @@ async def fire(rule: dict[str, Any], event: dict[str, Any]) -> str:
     return run_id
 
 
-async def receive_app(owner_id: str, trigger_id: str, trigger: str, toolkit: str, payload: dict[str, Any]) -> int:
+async def _occurrence(rule, kind, source, payload, key):
+    # PostgREST resolves simultaneous deliveries on the primary key, before a run can start.
+    row = {"owner_id": rule["owner_id"], "type": kind, "source": source,
+           "payload": {**payload, "_tl_revision": _revision(rule)}, "rule_id": rule["id"]}
+    if not key:
+        return await db.insert("events", row)
+    identity = json.dumps(["tubelight/v1", rule["owner_id"], rule["id"], rule["event_type"], key])
+    row["id"] = str(uuid5(NAMESPACE_URL, identity))
+    inserted = await db.insert_many("events", [row], ignore_duplicates=True)
+    return inserted[0] if inserted else None
+
+
+async def receive_app(owner_id: str, trigger_id: str, trigger: str, toolkit: str, payload: dict[str, Any],
+                      delivery_id: str | None = None) -> int:
     """A Composio app event: run every enabled automation on that trigger whose keyword filter matches."""
     from . import automations
 
@@ -130,8 +203,9 @@ async def receive_app(owner_id: str, trigger_id: str, trigger: str, toolkit: str
                                             "match->>trigger_id": f"eq.{trigger_id}"})
     fired = 0
     for rule in rules:
-        event = await db.insert("events", {"owner_id": owner_id, "type": trigger.lower(), "source": toolkit.lower(),
-                                           "payload": payload, "rule_id": rule["id"]})
+        event = await _occurrence(rule, trigger.lower(), toolkit.lower(), payload, delivery_id)
+        if not event:
+            continue
         if not automations.keywords_match(rule, payload):
             await db.update("events", {"id": f"eq.{event['id']}"}, {"status": "ignored"})
         elif await rate_limited(rule):
@@ -202,9 +276,10 @@ async def _tick_rule(rule: dict[str, Any], now: datetime) -> None:
     slot_iso = slot.isoformat()
     if await db.select("events", {"rule_id": f"eq.{rule['id']}", "payload->>slot": f"eq.{slot_iso}", "select": "id"}):
         return
-    event = await db.insert("events", {"owner_id": rule["owner_id"], "type": "schedule", "source": "schedule",
-                                       "payload": {"slot": slot_iso, "cron": cron, **({"late": True} if late > SLOT_GRACE_S else {})},
-                                       "rule_id": rule["id"]})
+    payload = {"slot": slot_iso, "cron": cron, **({"late": True} if late > SLOT_GRACE_S else {})}
+    event = await _occurrence(rule, "schedule", "schedule", payload, slot_iso)
+    if not event:
+        return
     if await rate_limited(rule):
         await db.update("events", {"id": f"eq.{event['id']}"}, {"status": "rate_limited"})
     else:

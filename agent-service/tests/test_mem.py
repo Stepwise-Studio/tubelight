@@ -76,7 +76,14 @@ async def test_new_fact_closes_old_and_recall_marks_it(m):
                                       "replaces": ["F1"]}]}, {"E1": str(meera)}, {"F1": old})
     assert await facts(owner) == ["Meera works at Swiggy"]
     assert await facts(owner, "closed") == ["Meera works at Zomato"]
-    text = await mem.recall(owner, "where does Meera work?")
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+    await mem._pool.close()
+    async with AsyncConnectionPool(os.environ["TL_TEST_PG"], open=False,
+                                   kwargs={"autocommit": True, "row_factory": dict_row}) as restarted:
+        await mem.setup(restarted)
+        text = await mem.recall(owner, "where does Meera work?")
+        assert "Meera works at Swiggy" not in await mem.recall(str(uuid.uuid4()), "where does Meera work?")
     assert "Meera works at Swiggy" in text and "no longer true] Meera works at Zomato" in text
 
 

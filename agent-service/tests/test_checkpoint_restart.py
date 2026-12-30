@@ -119,3 +119,58 @@ async def test_write_gate_recovers_when_checkpoint_table_returns(api, env, monke
             (await api.post(url, json=body)).raise_for_status()
             await settle()
             assert len(fake.calls) == 1 and len(fdb.rows("runs")) == 1
+
+
+@pytest.mark.skipif(not os.environ.get("TL_TEST_PG"), reason="needs disposable PostgreSQL")
+@pytest.mark.parametrize("stop", ["event", "insert", "claim", "release", "receipt"])
+async def test_schedule_reconnect_once(env, monkeypatch, stop):
+    from app import automations, events
+    from tests.conftest import OWNER
+    from tests.test_automations import day
+
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "email")
+    await automations.create(OWNER, ivy, None, name="Daily", instructions="Read inbox",
+                             cron="0 8 * * *", tz="UTC", when="daily")
+    dsn = os.environ["TL_TEST_PG"]
+    update = db.update
+
+    async def interrupt(table, match, values):
+        if table == "events" and stop == "receipt":
+            return []
+        if table == "runs" and stop == "insert" and values.get("dispatch_claim"):
+            return []
+        if table == "runs" and values == {"dispatch_claim": None}:
+            if stop == "release":
+                await update(table, match, values)
+            if stop in ("claim", "release"):
+                return []
+        return await update(table, match, values)
+
+    async def lost(*args, **kwargs):
+        raise RuntimeError("simulated interruption")
+
+    fake.script = [ai("Daily digest")]
+    async with AsyncPostgresSaver.from_conn_string(dsn) as first:
+        await first.setup()
+        with monkeypatch.context() as patch:
+            patch.setattr(memory, "checkpointer", first)
+            patch.setattr(db, "update", interrupt)
+            if stop == "event":
+                patch.setattr(runs, "start", lost)
+            await events.tick(day(2, 8, 1))
+            await settle()
+            assert len(fake.calls) == int(stop == "receipt")
+
+    async with AsyncPostgresSaver.from_conn_string(dsn) as second:
+        monkeypatch.setattr(memory, "checkpointer", second)
+        for _ in range(2):
+            await runs.sweep_orphans()
+            await events.recover_received()
+            await settle()
+        [event] = fdb.rows("events")
+        [run] = fdb.rows("runs")
+        assert event["run_id"] == event["id"] == run["id"]
+        assert run["status"] == "done" and len(fake.calls) == 1
+        [reply] = fdb.rows("messages", sender_type="teammate")
+        assert reply["meta"]["event_type"] == "automation:Daily"
