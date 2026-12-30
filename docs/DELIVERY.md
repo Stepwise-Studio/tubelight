@@ -110,6 +110,22 @@ run and one reply. This verifies fixture delivery, not third-party effects.
   model per minute for Gemini, OpenRouter and Cloudflare. Groq retains 8000.
   These are application limits, not provider billing guarantees.
 
+## Priority 4 — in progress
+
+[Secrets](../modules/secrets/README.md) and [automation scheduling](../modules/automation/README.md)
+each passed a clean wheel installation and an independent consumer outside
+the checkout. The service uses both. Saved login rotation invalidates the
+fill grant, disabled logins preserve stored data, and reading an older value
+cannot overwrite a replacement. The portable recovery drill restored a
+synthetic credential. Schedule receipts preserve their previous identity.
+The combined runtime check passed 135 tests against disposable PostgreSQL.
+
+The automation package covers schedule evaluation and occurrence identity.
+Its trigger adapters, leases and retries are still service-owned. Secrets
+uses injected storage and a key provider. Native platform key stores remain
+open. Neither wheel has been published. Continue with the remaining
+[module contracts](ROADMAP.md#4-extract-independently-consumable-modules).
+
 ## Priority 1 verification
 
 Run `bash agent-service/scripts/check_core.sh` from the repository root with the

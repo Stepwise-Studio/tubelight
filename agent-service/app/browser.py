@@ -566,7 +566,9 @@ def text(snap: dict) -> str:
         lines.append("  " * min(e["depth"] - base, 8) + " ".join(bits))
     if snap.get("truncated"):
         lines.append(f"(only the first {MAX_ELEMENTS} elements; scroll with KEYS page_down to see more)")
-    if snap.get("login"):
+    if snap.get("login") and config.env("TL_SAVED_LOGINS", "1") != "1":
+        lines.append("Never type passwords or codes or request them in chat. Use browser_signin for user takeover.")
+    elif snap.get("login"):
         lines.append("This is a sign-in page. Never type a password or a code, and never ask for one in chat: call "
                      "browser_fill_login with this site (their saved password, filled by the server); if none is "
                      "saved, browser_signin, and they sign in themselves.")
@@ -1159,6 +1161,9 @@ FIELDS = """(() => { const v = e => e.offsetParent !== null && !e.disabled && !e
 
 async def _capture(b: Tab) -> None:
     """Keeps what the user is typing into a sign-in (in this tab's memory only), so they can save it afterwards."""
+    if config.env("TL_SAVED_LOGINS", "1") != "1":
+        b.captured = {}
+        return
     try:
         r = await b.cdp("Runtime.evaluate", {"expression": CAPTURE, "returnByValue": True})
         got = (r.get("result") or {}).get("value")

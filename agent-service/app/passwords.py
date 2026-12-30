@@ -9,9 +9,10 @@ the password ever reaching a model, a chat, a log or memory.
   teammate gets "signed in" or what went wrong. Each fill asks the user first (an approval card), once per site for
   GRANT_S; runs they set up to work alone (automations, follow-ups) don't ask, like browsing itself.
 """
+from datetime import UTC, datetime
 import os
 import time
-from datetime import UTC, datetime
+from tubelight_secrets import Credentials, Reference
 
 from cryptography.fernet import Fernet
 
@@ -23,9 +24,9 @@ _fernet: list[Fernet] = []
 _ok: dict[tuple[str, str], float] = {}  # (owner, site) -> until: a fill they approved covers the next steps of that sign-in
 
 
-def _f() -> Fernet:
+def _f(create: bool) -> Fernet:
     if not _fernet:
-        if not KEY.exists():
+        if create and not KEY.exists():
             KEY.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as f:
@@ -34,36 +35,67 @@ def _f() -> Fernet:
     return _fernet[0]
 
 
-def _ns(owner_id: str) -> tuple[str, ...]:
-    return ("passwords", owner_id)
+def enabled() -> bool:
+    return config.env("TL_SAVED_LOGINS", "1") == "1"
+
+
+class _Records:
+    async def read(self, ref):
+        from . import memory
+        item = await memory.store.aget(("passwords", ref.owner), ref.site)
+        if not item:
+            return None
+        self.version = item.value["saved_at"]
+        return item.value
+
+    async def put(self, ref, record):
+        from . import memory
+        await memory.store.aput(("passwords", ref.owner), ref.site, record, index=False)
+
+    async def listing(self, owner):
+        from . import memory
+        rows = await memory.store.asearch(("passwords", owner), limit=500)
+        uses = {i.key: i.value for i in await memory.store.asearch(("password_use", owner), limit=500)}
+        return [{**item.value, "used_at": uses[item.key]["used_at"]}
+                if item.key in uses and uses[item.key]["saved_at"] == item.value["saved_at"]
+                else item.value for item in rows]
+
+    async def delete(self, ref):
+        from . import memory
+        await memory.store.adelete(("passwords", ref.owner), ref.site)
+        await memory.store.adelete(("password_use", ref.owner), ref.site)
+
+
+_credentials = Credentials(_Records(), _f)
 
 
 async def save(owner_id: str, site: str, username: str, secret: str) -> None:
-    from . import memory
-    await memory.store.aput(_ns(owner_id), site, {
-        "site": site, "username": username, "secret": _f().encrypt(secret.encode()).decode(),
-        "saved_at": datetime.now(UTC).isoformat(), "used_at": ""}, index=False)
+    if not enabled():
+        raise PermissionError("Saved logins are disabled")
+    await _credentials.rotate(Reference(owner_id, site), username, secret)
+    _ok.pop((owner_id, site), None)
 
 
 async def sites(owner_id: str) -> list[dict]:
-    """What's saved, never the passwords: site, username, when saved, when last used."""
-    from . import memory
-    items = await memory.store.asearch(_ns(owner_id), limit=500)
-    return sorted(({k: v for k, v in i.value.items() if k != "secret"} for i in items), key=lambda r: r["site"])
+    return await _credentials.sites(owner_id) if enabled() else []
 
 
 async def get(owner_id: str, site: str) -> tuple[str, str] | None:
     from . import memory
-    item = await memory.store.aget(_ns(owner_id), site)
-    if not item:
+    if not enabled():
         return None
-    await memory.store.aput(_ns(owner_id), site, {**item.value, "used_at": datetime.now(UTC).isoformat()}, index=False)
-    return item.value["username"], _f().decrypt(item.value["secret"].encode()).decode()
+    records = _Records()
+    value = await Credentials(records, _f).resolve(Reference(owner_id, site))
+    if value:
+        await memory.store.aput(("password_use", owner_id), site, {
+            "saved_at": records.version, "used_at": datetime.now(UTC).isoformat()}, index=False)
+    return value
 
 
 async def forget(owner_id: str, site: str) -> None:
-    from . import memory
-    await memory.store.adelete(_ns(owner_id), site)
+    if not enabled():
+        raise PermissionError("Saved logins are disabled")
+    await _credentials.forget(Reference(owner_id, site))
     _ok.pop((owner_id, site), None)
 
 

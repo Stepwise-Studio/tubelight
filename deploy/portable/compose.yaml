@@ -81,6 +81,7 @@ services:
       PUBLIC_URL: ${TL_PUBLIC_URL:-http://127.0.0.1:8787}
       TL_TIMEZONE: ${TL_TIMEZONE:-UTC}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      TL_SAVED_LOGINS: ${TL_SAVED_LOGINS:-1}
       DEFAULT_MODEL: ${TL_CHAT_MODEL:-openrouter:nvidia/nemotron-3.5-super-vl:free}
       LEARN_MODEL: ${TL_EXTRACTION_MODEL:-openrouter:nvidia/nemotron-3.5-super-vl:free}
       LLM_TOOLS_MODELS: ${TL_TOOL_MODELS:-}

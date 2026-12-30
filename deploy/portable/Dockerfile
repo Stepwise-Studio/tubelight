@@ -5,6 +5,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app app
 COPY tubelight_storage tubelight_storage
+COPY tubelight_secrets tubelight_secrets
+COPY tubelight_automation tubelight_automation
 COPY teammates teammates
 COPY runner runner
 CMD ["python", "-m", "app.portable_start"]

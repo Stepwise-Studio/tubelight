@@ -1787,6 +1787,8 @@ def build(ctx: RunCtx, tm: dict, composio_tools: list[BaseTool], helper: bool = 
                         "short-lived helper with your read/draft tools. Returns its result. Give it all context it needs."))
     if mind.is_memory(tm):  # not `remember`: the user's own words there are the evidence; paraphrases add duplicates
         tools = [t for t in tools if t.name != "remember"]
+    if not passwords.enabled():
+        tools = [tool for tool in tools if tool.name != "browser_fill_login"]
     return tools
 
 

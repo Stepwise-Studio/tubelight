@@ -6,16 +6,13 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from croniter import croniter
+from tubelight_automation import due, receipt
 
 from . import db, followups, runs, usage
 
 log = logging.getLogger(__name__)
-SLOT_GRACE_S = 120  # a slot this fresh is simply on time
-CATCH_UP_MAX_S = 6 * 3600  # after downtime, the latest missed slot still runs (once, saying it's late) within this
 
 EMAIL_TRIAGE = (
     "\n\nThis is an email. First rate its importance for the user from 1 (spam) to 5 (needs them today). "
@@ -188,8 +185,7 @@ async def _occurrence(rule, kind, source, payload, key):
            "payload": {**payload, "_tl_revision": _revision(rule)}, "rule_id": rule["id"]}
     if not key:
         return await db.insert("events", row)
-    identity = json.dumps(["tubelight/v1", rule["owner_id"], rule["id"], rule["event_type"], key])
-    row["id"] = str(uuid5(NAMESPACE_URL, identity))
+    row["id"] = receipt(rule["owner_id"], rule["id"], rule["event_type"], key)
     inserted = await db.insert_many("events", [row], ignore_duplicates=True)
     return inserted[0] if inserted else None
 
@@ -254,29 +250,15 @@ async def tick(now: datetime | None = None) -> None:
 
 
 async def _tick_rule(rule: dict[str, Any], now: datetime) -> None:
-    cron = (rule.get("match") or {}).get("cron")
-    if not cron or not croniter.is_valid(cron):
+    match = rule.get("match") or {}
+    cron = match.get("cron")
+    occurrence = due(cron, now, match.get("tz") or "UTC", match.get("active_from"))
+    if not occurrence:
         return
-    try:  # automations keep their cron in the user's own time zone ("8 AM" means their 8 AM)
-        zone = ZoneInfo((rule.get("match") or {}).get("tz") or "UTC")
-    except (ZoneInfoNotFoundError, ValueError):
-        zone = ZoneInfo("UTC")
-    it = croniter(cron, now.astimezone(zone))
-    slot = it.get_prev(datetime)
-    # Missed while the server was down: the latest slot runs once, late, if it's still worth it (within half the
-    # interval, 6 h at most: a 3-hourly check catches up for 90 min, a morning brief until early afternoon).
-    # Never for time before the automation existed or while it was paused (active_from).
-    interval = (slot - it.get_prev(datetime)).total_seconds()
-    late = (now - slot).total_seconds()
-    if late > min(max(SLOT_GRACE_S, interval / 2), CATCH_UP_MAX_S):
-        return
-    active_from = (rule.get("match") or {}).get("active_from")
-    if active_from and slot < datetime.fromisoformat(active_from):
-        return
-    slot_iso = slot.isoformat()
+    slot_iso = occurrence.slot.isoformat()
     if await db.select("events", {"rule_id": f"eq.{rule['id']}", "payload->>slot": f"eq.{slot_iso}", "select": "id"}):
         return
-    payload = {"slot": slot_iso, "cron": cron, **({"late": True} if late > SLOT_GRACE_S else {})}
+    payload = {"slot": slot_iso, "cron": cron, **({"late": True} if occurrence.late else {})}
     event = await _occurrence(rule, "schedule", "schedule", payload, slot_iso)
     if not event:
         return

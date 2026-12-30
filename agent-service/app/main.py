@@ -2479,6 +2479,8 @@ async def browser_passwords(user: User = Depends(current_user)):
 @app.get("/browser/passwords/captured")
 async def browser_password_captured(tab: str, user: User = Depends(current_user)):
     """After they signed in on a tab: the site and username to offer saving (not the password)."""
+    if not passwords.enabled():
+        raise HTTPException(404, "Saved logins are disabled.")
     c = browser.captured(user["id"], tab)
     return {"site": c["site"], "username": c["user"]} if c else {"site": ""}
 
@@ -2489,6 +2491,8 @@ class SavePassword(BaseModel):
 
 @app.post("/browser/passwords")
 async def browser_password_save(body: SavePassword, user: User = Depends(current_user)):
+    if not passwords.enabled():
+        raise HTTPException(404, "Saved logins are disabled.")
     c = browser.captured(user["id"], body.tab)
     if not c:
         raise HTTPException(404, "Nothing to save: sign in on the page first.")
@@ -2499,6 +2503,8 @@ async def browser_password_save(body: SavePassword, user: User = Depends(current
 
 @app.delete("/browser/passwords/{site}")
 async def browser_password_forget(site: str, user: User = Depends(current_user)):
+    if not passwords.enabled():
+        raise HTTPException(404, "Saved logins are disabled.")
     await passwords.forget(user["id"], site)
     return {"ok": True}
 
