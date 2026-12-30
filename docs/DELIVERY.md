@@ -1,13 +1,17 @@
 # Release readiness
 
-Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table below tracks historical phase IDs. Distribution is the final step. The current priority is durable backend dispatch, database integrity and authentication.
+Follow the [core-first delivery order](ROADMAP.md#delivery-order). The table below tracks historical phase IDs. Distribution is the final step. The next priority is agent runtime reliability.
 
 Baseline at `00f89bc`. This is a source audit of the [roadmap](ROADMAP.md). New work needs its own acceptance results. The existing hosted installation and local preview demonstrate separate parts of the product. Neither establishes a portable release.
 
-## Priority 1 progress — local acceptance passed, integration pending
+## Priority 1 progress — core acceptance complete
 
-Passing CI verifies specific scenarios. Keep this priority open until each remaining
-item has evidence. Work in order and preserve the running installation.
+PR #61 merged into work/integration at 8db1319. On December 30, 2026 the
+local core suite, PostgreSQL recovery and budget tests, Keycloak and migration
+drills, 26 companion tests and TypeScript checks passed. The subsequent
+chat timeout fix was verified on Altare through Ivy and Rex on Android.
+Native browser return and account switching remain companion checks (#33).
+Full release acceptance remains open (#16).
 
 - [x] Verify keyed dispatch, cancellation, interrupted delivery and storage outage recovery in isolated tests (#46, #48).
 - [x] Exercise Keycloak login, refresh, logout, individual session revocation and single-use recovery codes in a disposable installation.
