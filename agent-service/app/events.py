@@ -172,35 +172,43 @@ async def tick(now: datetime | None = None) -> None:
     now = now or datetime.now(UTC)
     await followups.tick(now)
     for rule in await db.select("event_rules", {"event_type": "eq.schedule", "enabled": "eq.true"}):
-        cron = (rule.get("match") or {}).get("cron")
-        if not cron or not croniter.is_valid(cron):
-            continue
-        try:  # automations keep their cron in the user's own time zone ("8 AM" means their 8 AM)
-            zone = ZoneInfo((rule.get("match") or {}).get("tz") or "UTC")
-        except (ZoneInfoNotFoundError, ValueError):
-            zone = ZoneInfo("UTC")
-        it = croniter(cron, now.astimezone(zone))
-        slot = it.get_prev(datetime)
-        # Missed while the server was down: the latest slot runs once, late, if it's still worth it (within half the
-        # interval, 6 h at most: a 3-hourly check catches up for 90 min, a morning brief until early afternoon).
-        # Never for time before the automation existed or while it was paused (active_from).
-        interval = (slot - it.get_prev(datetime)).total_seconds()
-        late = (now - slot).total_seconds()
-        if late > min(max(SLOT_GRACE_S, interval / 2), CATCH_UP_MAX_S):
-            continue
-        active_from = (rule.get("match") or {}).get("active_from")
-        if active_from and slot < datetime.fromisoformat(active_from):
-            continue
-        slot_iso = slot.isoformat()
-        if await db.select("events", {"rule_id": f"eq.{rule['id']}", "payload->>slot": f"eq.{slot_iso}", "select": "id"}):
-            continue
-        event = await db.insert("events", {"owner_id": rule["owner_id"], "type": "schedule", "source": "schedule",
-                                           "payload": {"slot": slot_iso, "cron": cron, **({"late": True} if late > SLOT_GRACE_S else {})},
-                                           "rule_id": rule["id"]})
-        if await rate_limited(rule):
-            await db.update("events", {"id": f"eq.{event['id']}"}, {"status": "rate_limited"})
-        else:
-            await fire(rule, event)
+        try:
+            await _tick_rule(rule, now)
+        except Exception:
+            # A broken rule must not starve later schedules. Cancellation still propagates.
+            log.exception("Schedule tick failed for rule %s", rule.get("id"))
+
+
+async def _tick_rule(rule: dict[str, Any], now: datetime) -> None:
+    cron = (rule.get("match") or {}).get("cron")
+    if not cron or not croniter.is_valid(cron):
+        return
+    try:  # automations keep their cron in the user's own time zone ("8 AM" means their 8 AM)
+        zone = ZoneInfo((rule.get("match") or {}).get("tz") or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        zone = ZoneInfo("UTC")
+    it = croniter(cron, now.astimezone(zone))
+    slot = it.get_prev(datetime)
+    # Missed while the server was down: the latest slot runs once, late, if it's still worth it (within half the
+    # interval, 6 h at most: a 3-hourly check catches up for 90 min, a morning brief until early afternoon).
+    # Never for time before the automation existed or while it was paused (active_from).
+    interval = (slot - it.get_prev(datetime)).total_seconds()
+    late = (now - slot).total_seconds()
+    if late > min(max(SLOT_GRACE_S, interval / 2), CATCH_UP_MAX_S):
+        return
+    active_from = (rule.get("match") or {}).get("active_from")
+    if active_from and slot < datetime.fromisoformat(active_from):
+        return
+    slot_iso = slot.isoformat()
+    if await db.select("events", {"rule_id": f"eq.{rule['id']}", "payload->>slot": f"eq.{slot_iso}", "select": "id"}):
+        return
+    event = await db.insert("events", {"owner_id": rule["owner_id"], "type": "schedule", "source": "schedule",
+                                       "payload": {"slot": slot_iso, "cron": cron, **({"late": True} if late > SLOT_GRACE_S else {})},
+                                       "rule_id": rule["id"]})
+    if await rate_limited(rule):
+        await db.update("events", {"id": f"eq.{event['id']}"}, {"status": "rate_limited"})
+    else:
+        await fire(rule, event)
 
 
 async def schedule_loop() -> None:

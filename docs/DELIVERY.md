@@ -43,6 +43,29 @@ production off Supabase, restore a production identity provider or simulate an
 atomic shutdown of all external services. For a real move follow
 [the recovery procedure](RECOVERY.md) and capture a fresh quiesced backup.
 
+## Closure audit and Priority 2
+
+The updated delivery order separates core acceptance from original phase exits.
+The Android two-installation test (#33) and independent migration from release
+artifacts (#16) remain open. The signed probe and independent source install
+do not satisfy those release checks.
+
+| Closed issues | Verification |
+| --- | --- |
+| #1–4 | Partial profiles, storage startup failures, approval races and keyed message retries |
+| #5–8 | Browser provenance, competing PostgreSQL sessions, timed-out and skipped reply checks and shared token budgets |
+| #10 | PostgreSQL push recovery and suppression on unknown preferences |
+| #37, #39, #41, #43 | Attachment transfer, staging rollback, identity reconciliation and blocked startup before verification |
+| #45 | Dispatch recovery, group input checkpoints, stale claims and cancellation |
+
+Reopened #15 pending device verification of working and approval feedback.
+The earlier fixture covered attachments and gestures.
+
+Priority 2 is in progress. Reproduced a malformed activation timestamp blocking
+later schedules. The regression test now verifies that the healthy rule runs
+once across two ticks. Next verify interrupted automation dispatch between
+event insertion and run creation, including ambiguous external outcomes.
+
 ## Priority 1 verification
 
 Run `bash agent-service/scripts/check_core.sh` from the repository root with the

@@ -258,3 +258,19 @@ def test_direct_gmail_calls_get_valid_dates_too(monkeypatch):
     import asyncio
     asyncio.run(connectors.execute("u", "GMAIL_FETCH_EMAILS", {"query": "newer_than:24h after:2026-10-29T12:00+05:30"}))
     assert seen["query"] == "newer_than:24h after:1793255400"
+
+
+async def test_bad_schedule_does_not_starve_later_rules(env):
+    fdb, fake = env
+    ivy = teammate(fdb, "ivy", "email")
+    for name in ("Malformed", "Healthy"):
+        await automations.create(OWNER, ivy, None, name=name, instructions="Check inbox.",
+                                 cron="0 8 * * *", tz="UTC", when="daily")
+    bad, good = fdb.rows("event_rules")
+    await events.db.update("event_rules", {"id": f"eq.{bad['id']}"},
+                           {"match": {**bad["match"], "active_from": "invalid"}})
+    fake.script = [ai("QUIET")]
+    for _ in range(2):
+        await events.tick(day(2, 8, 1))
+        await settle()
+    assert [event["rule_id"] for event in fdb.rows("events", type="schedule")] == [good["id"]]

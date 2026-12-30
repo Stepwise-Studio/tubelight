@@ -116,3 +116,21 @@ async def test_unavailable_checker_does_not_claim_full_coverage(monkeypatch):
     monkeypatch.setattr(ground.llm, "chat_model", lambda *a, **kw: model)
     result = await ground.check("question", "data", "answer")
     assert result == {"ok": True, "problems": [], "coverage": "unavailable", "reason": "timeout"}
+
+
+async def test_short_tool_data_records_skipped_check(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from langchain_core.messages import HumanMessage
+    from app import graph
+
+    activity, check = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(graph.db, "activity", activity)
+    monkeypatch.setattr(ground, "check", check)
+    ctx = SimpleNamespace(owner_id="o", thread_id="t", run_id="r", checked=set())
+    view = [HumanMessage("Check"), ToolMessage("brief", name="lookup", tool_call_id="1")]
+    reply = ai("Done")
+    assert await graph._checked(ctx, {"id": "a"}, None, [], view, reply, "stream") == (reply, "stream")
+    check.assert_not_awaited()
+    activity.assert_awaited_once()
+    assert activity.await_args.kwargs["output"] == {"coverage": "skipped", "reason": "short_data"}
