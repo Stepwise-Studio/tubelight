@@ -115,6 +115,7 @@ def test_paid_and_unkeyed_models_are_ineligible(monkeypatch):
 async def test_invalid_budget_and_nonpositive_cost_cannot_bypass_guard(monkeypatch):
     monkeypatch.setenv("LLM_RPM_GROQ", "-1")
     monkeypatch.setenv("LLM_TPM_GROQ", "invalid")
+    assert not await llm._reserve("groq", "model", 1)
     assert not await llm._reserve("groq", "model", 0)
     assert not await llm._reserve("groq", "model", -1)
 
@@ -146,6 +147,13 @@ async def test_shared_budget_independent_pools(monkeypatch, calls):
             await conn.execute("CREATE SCHEMA langgraph")
             await provider_budget.setup(conn)
             await provider_budget.setup(conn)
+        from uuid import uuid4
+        receipt = uuid4()
+        assert await provider_budget.reserve(first, "meter", "a", 900, 0, 1000, receipt)
+        await provider_budget.reconcile(second, "meter", "a", receipt, 400)
+        await provider_budget.reconcile(second, "meter", "a", receipt, 1)
+        assert not await provider_budget.reserve(first, "meter", "a", 601, 0, 1000)
+        assert await provider_budget.reserve(first, "meter", "a", 600, 0, 1000)
         pools = [first, second]
         results = await asyncio.gather(*(
             provider_budget.reserve(pools[i % 2], "groq", "first", 4000, 3, 8000) for i in range(12)))
@@ -228,3 +236,63 @@ async def test_provider_rejection_never_adds_a_fallback(calls, monkeypatch, stat
         await llm.chat_model("groq:first").ainvoke("private")
     assert exc.value.status_code == status
     assert calls == ["api.groq.com"]
+
+
+@pytest.mark.parametrize("streaming,parts,expected", [
+    (False, [b'{"usage":{"total_tokens":12}}'], 12),
+    (True, [b'data: {"usage":{"total_', b'tokens":17}}\r\n\r\ndata: [DONE]\n\n'], 17),
+    (True, [b'data: {"usage":{"total_tokens":17}}\n'], None),
+    (False, [b'{"usage":{"total_tokens":-1}}'], None),
+    (False, [b'{"broken"'], None),
+])
+async def test_meter_preserves_bytes_and_requires_complete_usage(streaming, parts, expected):
+    from unittest.mock import AsyncMock
+    from app.token_usage import Meter
+
+    async def source():
+        for part in parts:
+            yield part
+
+    settle = AsyncMock()
+    meter = Meter(source(), streaming, settle)
+    assert [part async for part in meter] == parts
+    await meter.aclose()
+    if expected is None:
+        settle.assert_not_awaited()
+    else:
+        settle.assert_awaited_once_with(expected)
+
+
+async def test_only_matching_receipt_releases_headroom(calls, monkeypatch):
+    from uuid import uuid4
+    monkeypatch.setenv("LLM_RPM_GROQ", "0")
+    first, second = uuid4(), uuid4()
+    assert await llm._reserve("groq", "first", 4000, first)
+    assert await llm._reserve("groq", "first", 4000, second)
+    await llm._settle("groq", "first", second, 3000)
+    await llm._settle("groq", "first", second, 1)
+    assert not await llm._reserve("groq", "first", 1001)
+    assert await llm._reserve("groq", "first", 1000)
+
+
+async def test_chat_stream_reconciles_end_to_end(calls, monkeypatch):
+    import json
+
+    class Chunks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for delta, reason in [({"role": "assistant", "content": "hello"}, None), ({}, "stop")]:
+                chunk = {"id": "c", "model": "first", "object": "chat.completion.chunk",
+                         "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+                yield ("data: " + json.dumps(chunk) + "\n\n").encode()
+            yield b'data: {"id":"c","model":"first","object":"chat.completion.chunk","choices":[],'
+            yield b'"usage":{"total_tokens":13,"completion_tokens":3,"prompt_tokens":10}}\n\ndata: [DONE]\n\n'
+
+    async def serve(request):
+        assert json.loads(request.content)["stream_options"]["include_usage"]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Chunks())
+
+    monkeypatch.setattr(llm, "fallbacks", lambda: [])
+    monkeypatch.setattr(llm._http._transport, "_inner", httpx.MockTransport(serve))
+    result = [part async for part in llm.chat_model("groq:first").astream("hi")]
+    assert "".join(part.text for part in result) == "hello"
+    assert llm._tokens["groq", "first"][-1][1] == 13

@@ -152,6 +152,12 @@ def main():
         else:
             raise RuntimeError("Disposable PostgREST did not start")
         asyncio.run(exercise(base.removesuffix("/rest/v1"), pg))
+        docker("exec", pg, "createdb", "-U", "postgres", "runtime_budgets")
+        subprocess.run([sys.executable, "-m", "pytest", "-q", "tests/test_llm_budget.py::test_shared_budget_independent_pools"],
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith("PG")},
+                            "TL_TEST_BUDGET_DB": "1", "PGHOST": socket, "PGUSER": "postgres",
+                            "PGDATABASE": "runtime_budgets", "PGPORT": "5432"},
+                       cwd=ROOT / "agent-service", check=True)
         docker("exec", pg, "createdb", "-U", "postgres", "runtime_memory")
         docker("exec", pg, "psql", "-U", "postgres", "-d", "runtime_memory", "-v", "ON_ERROR_STOP=1",
                "-c", "CREATE EXTENSION vector")

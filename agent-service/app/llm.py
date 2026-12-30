@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from uuid import uuid4
 from collections import defaultdict, deque
 from threading import Lock
 from typing import Any
@@ -20,7 +21,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.tools import BaseTool
 from langchain_openai import ChatOpenAI
 
-from . import config, provider_budget, provider_policy, usage
+from . import config, provider_budget, provider_policy, token_usage, usage
 
 log = logging.getLogger(__name__)
 
@@ -113,10 +114,17 @@ def eligible(model_id: str, operation: str = "chat") -> bool:
     if operation in {"tools", "json"}:
         if NOT_CHAT.search(name):
             return False
-        # Optional per-operation allowlists narrow deployments with mixed model capabilities.
+        # Explicit operator lists override the built-in profiles and discovery.
         allowed = config.env("LLM_" + operation.upper() + "_MODELS")
         if allowed:
-            return (provider, name) in {parse(m.strip()) for m in allowed.split(",") if m.strip()}
+            return f"{provider}:{name}" in {m.strip() for m in allowed.split(",") if m.strip()}
+        qualified = f"{provider}:{name}"
+        if operation == "json":
+            return qualified in provider_policy.STRUCTURED
+        return qualified in provider_policy.TOOL_MODELS or (
+            _models[0] > time.time() and any(m["id"] == qualified and m.get("verified_tools")
+                                            for m in _models[1])
+        )
     return True
 
 
@@ -126,32 +134,34 @@ _cool: dict[tuple[str, str], float] = {}  # (provider, model) -> when (monotonic
 # Standalone callers without a server pool share a process-local rolling budget.
 # Reserve at dispatch so constructing a fallback chain never spends unused slots.
 _requests: dict[str, deque[float]] = defaultdict(deque)
-_tokens: dict[tuple[str, str], deque[tuple[float, int]]] = defaultdict(deque)
+_tokens: dict[tuple[str, str], deque[tuple[float, int, object]]] = defaultdict(deque)
 _budget_lock = Lock()
 
 
-async def _reserve(provider: str, model: str, cost: int) -> bool:
+async def _reserve(provider: str, model: str, cost: int, receipt=None) -> bool:
     """Atomically charge both the provider request cap and per-model token estimate."""
     def limit(name: str, default: str = "0") -> int:
         raw = config.env(name)
         try:
-            return max(0, int(raw if raw != "" else default))
+            return int(raw if raw != "" else default)
         except (TypeError, ValueError):
-            log.warning("ignoring invalid %s budget", name)
-            return 0
+            log.warning("invalid %s budget, declining dispatch", name)
+            return -1
 
     if cost <= 0:
         return False
     rpm = limit(f"LLM_RPM_{provider.upper()}", config.env("LLM_RPM") or "0")
     tpm = limit(f"LLM_TPM_{provider.upper()}", "8000" if provider == "groq" else "0")
-    if rpm <= 0 and tpm <= 0:
+    if rpm < 0 or tpm < 0:
+        return False
+    if rpm == 0 and tpm == 0:
         return True
     from . import memory
 
     if memory._pool is not None:
         try:
             async with asyncio.timeout(3):
-                return await provider_budget.reserve(memory._pool, provider, model, cost, rpm, tpm)
+                return await provider_budget.reserve(memory._pool, provider, model, cost, rpm, tpm, receipt)
         except Exception:
             log.warning("Shared %s budget unavailable, declining dispatch", provider)
             return False
@@ -165,13 +175,31 @@ async def _reserve(provider: str, model: str, cost: int) -> bool:
             tokens.popleft()
         if rpm > 0 and len(requests) >= rpm:
             return False
-        if tpm > 0 and sum(amount for _, amount in tokens) + cost > tpm:
+        if tpm > 0 and sum(amount for _, amount, _ in tokens) + cost > tpm:
             return False
         if rpm > 0:
             requests.append(now)
         if tpm > 0:
-            tokens.append((now, cost))
+            tokens.append((now, cost, receipt))
         return True
+
+
+async def _settle(provider, model, receipt, total):
+    from . import memory
+
+    if memory._pool is not None:
+        try:
+            async with asyncio.timeout(2):
+                await provider_budget.reconcile(memory._pool, provider, model, receipt, total)
+        except Exception:
+            log.warning("Could not reconcile %s token usage, retaining estimate", provider)
+        return
+    with _budget_lock:
+        tokens = _tokens[provider, model]
+        for index, (at, _, saved) in enumerate(tokens):
+            if saved == receipt:
+                tokens[index] = (at, total, None)
+                break
 
 
 def _cooldown(body: str) -> float:
@@ -224,12 +252,25 @@ class _Transport(httpx.AsyncBaseTransport):
             return httpx.Response(429, request=request, headers={"x-should-retry": "false"},
                                   json={"error": {"message": f"{budget} model cooldown active"}})
         # Estimate from the actual serialized request (including tool schemas), plus reply headroom.
-        if budget and not await _reserve(budget, model, (len(request.content) + 3) // 4 + 1000):
+        metered = bool(budget and config.env(f"LLM_TPM_{budget.upper()}", "8000" if budget == "groq" else "0") not in ("0", ""))
+        receipt = uuid4() if metered else None
+        if budget and not await _reserve(budget, model, (len(request.content) + 3) // 4 + 1000, receipt):
             # The SDK raises RateLimitError so LangChain advances to the next provider.
             # Local refusals are neither upstream usage nor an upstream model cooldown.
             return httpx.Response(429, request=request, headers={"x-should-retry": "false"},
                                   json={"error": {"message": f"Local {budget} request budget exhausted"}})
+        if metered:
+            request.headers["accept-encoding"] = "identity"
         res = await self._inner.handle_async_request(request)
+        if metered and res.is_success and res.headers.get("content-encoding", "identity") == "identity":
+            async def settle(total):
+                await _settle(budget, model, receipt, total)
+
+            if res.is_stream_consumed:
+                if total := token_usage.reported(res.content):
+                    await settle(total)
+            else:
+                res.stream = token_usage.Meter(res.stream, bool(body.get("stream")), settle)
         if provider and res.status_code != 429:
             usage.record(provider, model, res.status_code, res.headers)
         if res.status_code == 429 and model:
@@ -279,7 +320,8 @@ def _one(model_id: str, retries: int = 1) -> ChatOpenAI:
         if "gpt-oss" in model:
             extra["reasoning_effort"] = "low"
     return ChatOpenAI(model=model, base_url=base_url(provider), api_key=key(provider) or "missing",
-                      default_headers=_headers(provider), timeout=TIMEOUT, max_retries=retries, http_async_client=_http,
+                      default_headers=_headers(provider), stream_usage=provider in {"groq", "openrouter"},
+                      timeout=TIMEOUT, max_retries=retries, http_async_client=_http,
                       **extra)
 
 
@@ -339,7 +381,7 @@ async def _list_cloudflare(c: httpx.AsyncClient) -> list[dict[str, Any]]:
         if str(props.get("function_calling")).lower() != "true":
             continue
         ctx = props.get("context_window") or props.get("max_input_tokens")
-        out.append({"id": f"cloudflare:{m['name']}", "name": m["name"].split("/")[-1], "provider": "cloudflare",
+        out.append({"id": f"cloudflare:{m['name']}", "name": m["name"].split("/")[-1], "provider": "cloudflare", "verified_tools": True,
                     "context_length": int(ctx) if str(ctx).isdigit() else None})
     return out
 
@@ -361,7 +403,9 @@ async def _list(provider: str, c: httpx.AsyncClient) -> list[dict[str, Any]]:
         elif NOT_CHAT.search(mid) or (m.get("capabilities") or {}).get("function_calling") is False:
             continue  # groq/gemini/mistral free tiers cover their chat models; skip audio, embedding, image
         ctx = m.get("context_length") or m.get("context_window") or m.get("max_context_length")
-        out.append({"id": f"{provider}:{mid}", "name": m.get("name") or mid, "provider": provider, "context_length": ctx})
+        out.append({"id": f"{provider}:{mid}", "name": m.get("name") or mid, "provider": provider, "context_length": ctx,
+                    "verified_tools": provider == "openrouter" or
+                    (m.get("capabilities") or {}).get("function_calling") is True})
     return out
 
 

@@ -66,3 +66,5 @@ if __name__ == "__main__":
              getpass.getpass("Confidential client secret: "), input("Owner subject (sub): ").strip(),
              input("Android public client ID (optional): ").strip(),
              restore_map=args.restore_map.read_text(encoding="utf-8") if args.restore_map else None)
+    print("Cloud inference is off without a key. See README.md for provider and model settings.")
+    print("Unverified tool and JSON models are disabled. Voice requires a compatible Gemini account.")

@@ -21,3 +21,15 @@ ADAPTERS = {
     "azure": Adapter("deployment", "explicit-memory", frozenset({"memory"})),
     "local": Adapter("loopback", "local", frozenset({"chat"})),
 }
+
+
+# Exact deployments used by the bundled profiles. Unknown deployments need
+# operator confirmation or affirmative capability metadata from discovery.
+STRUCTURED = frozenset({
+    "gemini:gemini-3.5-flash-lite",
+    "gemini:gemini-2.5-flash",
+    "groq:openai/gpt-oss-120b",
+    "openrouter:nvidia/nemotron-3.5-super-vl:free",
+    "openrouter:nvidia/nemotron-3-super-120b:free",
+})
+TOOL_MODELS = STRUCTURED | {"cloudflare:@cf/openai/gpt-oss-120b"}

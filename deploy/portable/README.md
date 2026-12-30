@@ -371,3 +371,21 @@ test data and must never be used for an actual installation. These test modes
 remove their Compose projects on exit. Never supply a real backup. Production
 identity providers need their own supported database backup and recovery process.
 The embedded H2 database used here belongs only to the temporary test realm.
+
+### Model access
+
+Use the private setup-generated .env file. Without a provider key the service
+continues to serve stored conversations. The portable defaults use OpenRouter
+for chat and extraction. For another deployment, configure both TL_CHAT_MODEL
+and TL_EXTRACTION_MODEL with fully qualified IDs. Add only the corresponding
+owner key (OPENROUTER_API_KEY, TL_GROQ_API_KEY, TL_GEMINI_API_KEY or
+TL_MISTRAL_API_KEY). API keys may enable billing. Set spending limits at the
+provider before using a metered account. Never include keys in an app build.
+
+Unknown tool and JSON capabilities are blocked. TL_TOOL_MODELS and
+TL_JSON_MODELS override the respective defaults with comma-separated IDs
+verified by the operator. Voice requires Gemini credentials and a compatible
+live deployment. TL_MODEL_FALLBACKS defaults to empty. Listing a fallback
+permits sending it conversation data. TL_MODEL_RPM defaults to 10 per provider.
+TL_MODEL_TPM defaults to 30000 for each OpenRouter model. Recreate the API
+container after changing settings. See [provider policy](../../docs/PROVIDERS.md).

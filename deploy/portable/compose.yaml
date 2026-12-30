@@ -81,6 +81,16 @@ services:
       PUBLIC_URL: ${TL_PUBLIC_URL:-http://127.0.0.1:8787}
       TL_TIMEZONE: ${TL_TIMEZONE:-UTC}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DEFAULT_MODEL: ${TL_CHAT_MODEL:-openrouter:nvidia/nemotron-3.5-super-vl:free}
+      LEARN_MODEL: ${TL_EXTRACTION_MODEL:-openrouter:nvidia/nemotron-3.5-super-vl:free}
+      LLM_TOOLS_MODELS: ${TL_TOOL_MODELS:-}
+      LLM_JSON_MODELS: ${TL_JSON_MODELS:-}
+      LLM_RPM: ${TL_MODEL_RPM:-10}
+      LLM_TPM_OPENROUTER: ${TL_MODEL_TPM:-30000}
+      GROQ_API_KEY: ${TL_GROQ_API_KEY:-}
+      GEMINI_API_KEY: ${TL_GEMINI_API_KEY:-}
+      MISTRAL_API_KEY: ${TL_MISTRAL_API_KEY:-}
+      LLM_FALLBACKS: ${TL_MODEL_FALLBACKS:-}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:8787/health'))['db']"]
       interval: 10s

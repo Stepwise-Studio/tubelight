@@ -50,3 +50,12 @@ async def test_versioned_post_replays_across_legacy_route(api, history, monkeypa
     assert sent.status_code == 200
     assert (await api.post("/threads/chat/messages", json=body)).json() == sent.json()
     assert len(history.rows("runs")) == 1
+
+
+async def test_history_remains_available_with_all_providers_disabled(api, history, monkeypatch):
+    from app import llm
+    monkeypatch.setattr(llm, "key", lambda _: "")
+    assert not llm.eligible("groq:first")
+    response = await api.get(URL)
+    assert response.status_code == 200
+    assert {m["text"] for m in response.json()["messages"]} == {"1", "2", "3", "4", "5"}

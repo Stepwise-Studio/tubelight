@@ -89,13 +89,26 @@ The restart matrix passed 100 cases across five interruption points, two
 automation sources and one through ten redeliveries. Each produced one
 run and one reply. This verifies fixture delivery, not third-party effects.
 
-## Priority 3 — in progress
+## Priority 3 — model access acceptance complete
 
-Verified per-provider model cooldowns, expired pricing, revoked and rotated
-credentials, local refusal before network access and preconfigured fallback
-boundaries with mocked transports. Shared budget tests used PostgreSQL.
-Keep live account validation, positive per-model capability checks and
-actual token reconciliation open. Subscription sign-in stays disabled.
+- The full backend run passed 377 tests. All 150 conditional cases passed
+  separately with PostgreSQL, pgvector, SQLite dependencies and a temporary
+  loopback Ollama smollm2:135m installation. The offline test verified
+  inference, restart, duplicate receipt handling and backup recovery.
+- Mock transports covered provider rejection, rotated credentials, expired
+  pricing, model capability restrictions, throttling and fallback boundaries.
+  History remained readable with all providers disabled.
+- Independent PostgreSQL pools verified rolling caps and single-use usage
+  receipts. JSON and SSE tests covered malformed data and interrupted streams.
+  The SDK streaming test verified a final 13-token report locally and on Altare.
+- One direct OpenRouter smoke returned the requested tool arguments at
+  reported zero cost. No live call was made to the other providers.
+  Subscription login remains disabled. See [provider policy](PROVIDERS.md).
+- Altare deployed the tested runtime and verified the receipt column, public
+  health, unauthenticated session rejection and a single scheduler lock.
+  Hosted limits are 30 requests per provider per minute and 60000 tokens per
+  model per minute for Gemini, OpenRouter and Cloudflare. Groq retains 8000.
+  These are application limits, not provider billing guarantees.
 
 ## Priority 1 verification
 
@@ -153,7 +166,7 @@ The seven phases have different sizes. One has met the exit checks listed in the
 | 2 · Desktop | Linux shell, local SQLite, managed files, backup and model selection. | Signed packages, agent feature parity and clean-machine upgrades. All three preview builds passed on 39be4f0. A Linux runtime test exercised loopback Qwen 2.5 0.5B, restart and restore. Packaged offline use still needs verification on each OS. |
 | 3 · Self-host | Docker Compose, private PostgREST socket, PostgreSQL, private files and OAuth introspection. The [staging importer](../deploy/portable/records.py) verified 26 rows in 16 tables with dry-run rollback and rejection of schema drift, cross-owner links and populated targets. The [read-only restore audit](../deploy/portable/verify_restore.py) reconciled four attachments, two mapped owners and pending work. Portable bootstrap initializes memory tables before workers start. The portable container refused an unverified import. [Activation](../deploy/portable/README.md#release-the-restore-hold) requires a new audit and binds startup to the verified owner mapping. A real Keycloak check passed public PKCE sign-in, stable workspace identity, refresh, logout, independent session revocation and one-time backup codes across fresh sessions. | The companion now selects OIDC for discovered servers and restores owner-bound sessions. Verify Android browser handoff, lost-device recovery, production import and independent setup. Portable servers refresh on foreground pending live event replay. Hosted push and photo settings remain disabled there. The protocol check does not establish Android UI login. |
 | 4 · Modules | Storage v1 wheel used by hosted blobs and local files. Orbit tasks v1 installed and tested independently of the desktop. Separate workspace library. | Extract remaining capabilities with versioned contracts and verify independent consumers. |
-| 5 · Models | [Provider policy v1](PROVIDERS.md), fallback tests, loopback inference and shared PostgreSQL provider reservations. | Opted-in hosted tests and reconciliation of estimated token reservations with billed usage. |
+| 5 · Models | [Provider policy v1](PROVIDERS.md), fallback tests, loopback inference and shared PostgreSQL provider reservations. | Repeat capped live smoke before release. Keep estimates when the provider omits usage. Verify provider invoices separately. |
 | 6 · Workspaces | Synthetic Git tests for bounded execution, cancellation, previews, receipts and patch export. | Linux passed the isolated build, test, HTTP preview, cancellation, crash recovery and reviewed export journey. Integrate the UI, bridge isolated previews and verify other supported platforms. |
 
 Standalone desktop stays on one device. Only shared servers support pairing. Android is a companion for this release.

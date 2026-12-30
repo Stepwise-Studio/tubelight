@@ -55,3 +55,17 @@ async def test_voice_and_memory_reject_ineligible_before_transport(monkeypatch):
     monkeypatch.setattr(config, "MEM_MODEL", "groq:denied")
     with pytest.raises(ValueError, match="memory extraction"):
         mem._model()
+
+
+def test_unknown_deployment_requires_affirmative_evidence(monkeypatch):
+    monkeypatch.setattr(llm, "key", lambda _: "test")
+    for name in ("LLM_TOOLS_MODELS", "LLM_JSON_MODELS"):
+        monkeypatch.delenv(name, raising=False)
+    model = "groq:unverified"
+    assert not llm.eligible(model, "tools")
+    assert not llm.eligible(model, "json")
+    monkeypatch.setattr(llm, "_models", (time.time() + 60, [{"id": model, "verified_tools": True}]))
+    assert llm.eligible(model, "tools")
+    assert not llm.eligible(model, "json")
+    monkeypatch.setenv("LLM_TOOLS_MODELS", "disabled")
+    assert not llm.eligible(model, "tools")
