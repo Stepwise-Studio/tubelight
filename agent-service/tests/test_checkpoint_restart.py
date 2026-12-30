@@ -123,7 +123,9 @@ async def test_write_gate_recovers_when_checkpoint_table_returns(api, env, monke
 
 @pytest.mark.skipif(not os.environ.get("TL_TEST_PG"), reason="needs disposable PostgreSQL")
 @pytest.mark.parametrize("stop", ["event", "insert", "claim", "release", "receipt"])
-async def test_schedule_reconnect_once(env, monkeypatch, stop):
+@pytest.mark.parametrize("source", ["schedule", "app"])
+@pytest.mark.parametrize("redeliveries", range(1, 11))
+async def test_automation_reconnect_once(env, monkeypatch, stop, source, redeliveries):
     from app import automations, events
     from tests.conftest import OWNER
     from tests.test_automations import day
@@ -132,6 +134,16 @@ async def test_schedule_reconnect_once(env, monkeypatch, stop):
     ivy = teammate(fdb, "ivy", "email")
     await automations.create(OWNER, ivy, None, name="Daily", instructions="Read inbox",
                              cron="0 8 * * *", tz="UTC", when="daily")
+    if source == "app":
+        [rule] = fdb.rows("event_rules")
+        rule.update(event_type="app", match={"trigger_id": "mail", "tz": "UTC"})
+
+    async def deliver():
+        if source == "app":
+            await events.receive_app(OWNER, "mail", "new_mail", "gmail", {"subject": "Digest"}, "delivery")
+        else:
+            await events.tick(day(2, 8, 1))
+
     dsn = os.environ["TL_TEST_PG"]
     update = db.update
 
@@ -158,7 +170,11 @@ async def test_schedule_reconnect_once(env, monkeypatch, stop):
             patch.setattr(db, "update", interrupt)
             if stop == "event":
                 patch.setattr(runs, "start", lost)
-            await events.tick(day(2, 8, 1))
+            if source == "app" and stop == "event":
+                with pytest.raises(RuntimeError, match="simulated interruption"):
+                    await deliver()
+            else:
+                await deliver()
             await settle()
             assert len(fake.calls) == int(stop == "receipt")
 
@@ -168,6 +184,9 @@ async def test_schedule_reconnect_once(env, monkeypatch, stop):
             await runs.sweep_orphans()
             await events.recover_received()
             await settle()
+        for _ in range(redeliveries):
+            await deliver()
+        await settle()
         [event] = fdb.rows("events")
         [run] = fdb.rows("runs")
         assert event["run_id"] == event["id"] == run["id"]
