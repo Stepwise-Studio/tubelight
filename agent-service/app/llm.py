@@ -94,7 +94,9 @@ def is_free(model_id: str) -> bool:
         return model not in _cf_paid
     if provider != "openrouter":
         return True
-    return model.endswith(":free") or any(m["id"] == f"openrouter:{model}" for m in _models[1])
+    return model.endswith(":free") or (
+        _models[0] > time.time() and any(m["id"] == f"openrouter:{model}" for m in _models[1])
+    )
 
 
 def eligible(model_id: str, operation: str = "chat") -> bool:
@@ -118,7 +120,7 @@ def eligible(model_id: str, operation: str = "chat") -> bool:
     return True
 
 
-_cool: dict[str, float] = {}  # model name -> when (monotonic) it's worth trying again after a 429
+_cool: dict[tuple[str, str], float] = {}  # (provider, model) -> when (monotonic) it's worth trying again after a 429
 
 
 # Standalone callers without a server pool share a process-local rolling budget.
@@ -177,7 +179,7 @@ def _cooldown(body: str) -> float:
     models) would otherwise cost a failed call and a retry on every request before the fallback answers."""
     if "PerDay" in body or "per day" in body.lower():
         return 3600  # ponytail: probe hourly; the exact reset time (midnight Pacific) isn't in the error
-    m = re.search(r"(?:retry|try again) in ([\d.]+)s", body)
+    m = re.search(r"(?:retry|try again) in (\d+(?:\.\d+)?)s", body)
     return min(float(m.group(1)) + 1, 300) if m else 30
 
 
@@ -209,6 +211,18 @@ class _Transport(httpx.AsyncBaseTransport):
         budget = provider
         if model and not budget and str(request.url).startswith(PROVIDERS["azure"]["base"] + "/"):
             budget = "azure"
+        if budget:
+            operation = "memory" if budget == "azure" else (
+                "tools" if body.get("tools") else "json" if body.get("response_format") else "chat"
+            )
+            if (not eligible(f"{budget}:{model}", operation)
+                    or request.headers.get("authorization") != f"Bearer {key(budget)}"):
+                return httpx.Response(403, request=request, headers={"x-should-retry": "false"},
+                                      json={"error": {"message": "Model no longer eligible for this operation"}})
+        # Recheck at dispatch. A cached chain or SDK retry can outlive a quota change.
+        if budget and _cool.get((budget, model), 0) > time.monotonic():
+            return httpx.Response(429, request=request, headers={"x-should-retry": "false"},
+                                  json={"error": {"message": f"{budget} model cooldown active"}})
         # Estimate from the actual serialized request (including tool schemas), plus reply headroom.
         if budget and not await _reserve(budget, model, (len(request.content) + 3) // 4 + 1000):
             # The SDK raises RateLimitError so LangChain advances to the next provider.
@@ -221,11 +235,19 @@ class _Transport(httpx.AsyncBaseTransport):
         if res.status_code == 429 and model:
             raw = await res.aread()
             wait = _cooldown(raw.decode(errors="ignore"))
-            _cool[model] = time.monotonic() + wait
+            daily = wait >= 3600
+            delay = res.headers.get("retry-after", "").strip()
+            if delay.isascii() and delay.isdecimal() and len(delay) <= 9:
+                wait = max(wait, min(int(delay), 86400))
+            if budget:
+                cooldown_key = (budget, model)
+                _cool[cooldown_key] = max(_cool.get(cooldown_key, 0), time.monotonic() + wait)
             log.warning("%s rate limited: skipping it for %ds", model, wait)
             if provider:
-                usage.record(provider, model, 429, res.headers, per_day_limit=wait >= 3600)
-            headers = [(k, v) for k, v in res.headers.items() if k.lower() not in ("content-encoding", "content-length")]
+                usage.record(provider, model, 429, res.headers, per_day_limit=daily)
+            headers = [(k, v) for k, v in res.headers.items()
+                       if k.lower() not in ("content-encoding", "content-length", "x-should-retry")]
+            headers.append(("x-should-retry", "false"))
             return httpx.Response(429, headers=headers, content=raw, request=request)
         return res
 
@@ -286,7 +308,7 @@ def chat_model(model: str | None = None, tools: list[BaseTool] | None = None, si
             continue
         ids.append(m)
     now = time.monotonic()
-    ids = [m for m in ids if _cool.get(parse(m)[1], 0) <= now] or ids  # all cooling down: try them anyway
+    ids = [m for m in ids if _cool.get(parse(m), 0) <= now] or ids  # transport rejects cooled requests locally
     if size > GROQ_REQUEST_LIMIT:
         # Too big for Groq's free tier: go straight to providers with bigger budgets; Groq only as a last resort.
         ids = [m for m in ids if parse(m)[0] != "groq"] + [m for m in ids if parse(m)[0] == "groq"]

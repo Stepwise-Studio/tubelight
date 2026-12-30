@@ -160,3 +160,71 @@ async def test_shared_budget_independent_pools(monkeypatch, calls):
             await conn.execute("DROP TABLE langgraph.llm_reservations")
         assert not await llm._reserve("groq", "first", 1)
         assert calls == ["api.groq.com"]
+
+
+async def test_cooldown_is_provider_scoped_and_blocks_cached_retries(monkeypatch, calls):
+    import time
+    sent = []
+
+    async def limited(request):
+        sent.append(request.url.host)
+        return httpx.Response(429, headers={"Retry-After": "90", "x-should-retry": "true"},
+                              json={"error": {"message": "try again in 1..2s"}})
+
+    monkeypatch.setattr(llm._http._transport, "_inner", httpx.MockTransport(limited))
+    monkeypatch.setattr(llm, "fallbacks", lambda: [])
+    chain = llm.chat_model("groq:shared")
+    before = time.monotonic()
+    for _ in range(2):
+        with pytest.raises(openai.RateLimitError):
+            await chain.ainvoke("hello")
+    assert sent == ["api.groq.com"]
+    assert llm._cool["groq", "shared"] >= before + 90
+    monkeypatch.setattr(llm, "fallbacks", lambda: ["mistral:shared"])
+    assert llm.chat_model("groq:shared").model_name == "shared"
+    assert "mistral" in str(llm.chat_model("groq:shared").openai_api_base)
+
+
+async def test_disabled_provider_blocks_existing_chain_before_network(calls, monkeypatch):
+    monkeypatch.setattr(llm, "fallbacks", lambda: [])
+    chain = llm.chat_model("groq:first")
+    monkeypatch.setattr(llm, "key", lambda provider: "")
+    with pytest.raises(openai.PermissionDeniedError):
+        await chain.ainvoke("private")
+    assert not calls and not llm._requests
+
+
+async def test_expired_pricing_cannot_authorize_a_cached_chain(calls, monkeypatch):
+    import time
+    monkeypatch.setattr(llm, "fallbacks", lambda: [])
+    listing = [{"id": "openrouter:fixture/example"}]
+    monkeypatch.setattr(llm, "_models", (time.time() + 60, listing))
+    chain = llm.chat_model("openrouter:fixture/example")
+    monkeypatch.setattr(llm, "_models", (0, listing))
+    with pytest.raises(openai.PermissionDeniedError):
+        await chain.ainvoke("private")
+    assert not calls
+
+
+async def test_rotated_credentials_require_a_fresh_client(calls, monkeypatch):
+    monkeypatch.setattr(llm, "fallbacks", lambda: [])
+    stale = llm.chat_model("groq:first")
+    monkeypatch.setattr(llm, "key", lambda provider: "replacement")
+    with pytest.raises(openai.PermissionDeniedError):
+        await stale.ainvoke("private")
+    assert not calls
+    assert (await llm.chat_model("groq:first").ainvoke("hello")).content == "api.groq.com"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+async def test_provider_rejection_never_adds_a_fallback(calls, monkeypatch, status):
+    async def reject(request):
+        calls.append(request.url.host)
+        return httpx.Response(status, json={"error": {"message": "rejected"}})
+
+    monkeypatch.setattr(llm._http._transport, "_inner", httpx.MockTransport(reject))
+    monkeypatch.setattr(llm, "fallbacks", lambda: [])
+    with pytest.raises(openai.APIStatusError) as exc:
+        await llm.chat_model("groq:first").ainvoke("private")
+    assert exc.value.status_code == status
+    assert calls == ["api.groq.com"]

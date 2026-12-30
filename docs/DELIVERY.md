@@ -85,6 +85,18 @@ owner. Webhooks without a stable delivery ID cannot be deduplicated across
 requests. If execution may have reached a tool, inspect its external receipt
 before retrying manually. Never infer failure from a missing response.
 
+The restart matrix passed 100 cases across five interruption points, two
+automation sources and one through ten redeliveries. Each produced one
+run and one reply. This verifies fixture delivery, not third-party effects.
+
+## Priority 3 — in progress
+
+Verified per-provider model cooldowns, expired pricing, revoked and rotated
+credentials, local refusal before network access and preconfigured fallback
+boundaries with mocked transports. Shared budget tests used PostgreSQL.
+Keep live account validation, positive per-model capability checks and
+actual token reconciliation open. Subscription sign-in stays disabled.
+
 ## Priority 1 verification
 
 Run `bash agent-service/scripts/check_core.sh` from the repository root with the

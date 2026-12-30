@@ -23,3 +23,14 @@ The first five hosted adapters implement streamed chat, tool binding and JSON-ob
 - If no model qualifies, check credentials, deployment names, tool and JSON lists, known price exclusions and the requested operation. Stored data remains accessible separately.
 
 To verify locally, run the service tests in tests/test_provider_policy.py and tests/test_llm_budget.py. The tests use fake credentials and transports. No paid entitlement or subscription-backed OAuth flow has been verified.
+
+## Dispatch checks
+
+The shared chat transport rechecks operation eligibility and the configured
+credential at dispatch. Rebuild cached clients after credential rotation.
+An expired OpenRouter price listing no longer authorizes an unsuffixed ID.
+Refresh the catalog before retrying. A provider 429 blocks the provider and
+model pair in this process, including cached clients. Integer Retry-After
+values extend the cooldown up to one day. Other providers with the same
+model name keep their own budgets. Only configured fallbacks may receive
+the request.
