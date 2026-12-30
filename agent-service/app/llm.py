@@ -237,7 +237,8 @@ _http: httpx.AsyncClient | None = None
 # Free tiers sometimes stall a request with no reply at all (Gemini: a minute or more, while a retry answers in a
 # second). `read` is the longest silence between bytes, so a streaming reply is never cut off, but a stalled one is
 # retried after 30 s instead of holding the chat for minutes.
-TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
+# Both HTTPX generations accept the hashable connect, read, write, pool tuple.
+TIMEOUT = (10.0, 30.0, 30.0, 10.0)
 
 
 def _one(model_id: str, retries: int = 1) -> ChatOpenAI:
