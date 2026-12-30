@@ -18,7 +18,7 @@ import shlex
 import shutil
 from pathlib import Path
 
-from . import config
+from . import config, instabox
 
 log = logging.getLogger(__name__)
 MAX_OUT = 8000
@@ -37,6 +37,8 @@ def _docker():
 
 
 def available() -> bool:
+    if instabox.enabled():
+        return True
     try:
         return bool(_docker().ping())
     except Exception:
@@ -52,8 +54,14 @@ class Sandbox:
         self.run_id, self.teammate_id, self.repo_url, self.owner_id = run_id, teammate_id, repo_url, owner_id
         self.dir = workdir(run_id)
         self.container = None
+        self.remote = instabox.Session() if instabox.enabled() else None
+        self.start_lock = asyncio.Lock()
 
     async def _ready(self) -> None:
+        async with self.start_lock:
+            await self._prepare()
+
+    async def _prepare(self) -> None:
         """Start the box on first use, with the project's repo in it."""
         if self.container is not None:
             return
@@ -67,7 +75,24 @@ class Sandbox:
                 await repo.download(self.owner_id, target[0], target[1], info.get("default_branch") or "main", self.dir)
             except Exception as e:
                 log.warning("sandbox repo download failed: %s", e)
-        await asyncio.to_thread(self._start)
+        if self.remote:
+            import io
+            import tarfile
+
+            def pack():
+                if not any(self.dir.iterdir()):
+                    return ""
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+                    tar.add(self.dir, arcname=".")
+                return base64.b64encode(buf.getvalue()).decode()
+
+            _marker(self.run_id).touch()
+            await self.remote.call("start", run=self.run_id, teammate=self.teammate_id,
+                                   archive=await asyncio.to_thread(pack))
+            self.container = self.remote
+        else:
+            await asyncio.to_thread(self._start)
 
     def _start(self) -> None:
         import docker
@@ -124,11 +149,16 @@ class Sandbox:
             text += f"\n[timed out after {timeout_s}s]"
         return truncate(f"{text}\n[exit code {code}]".strip())
 
+    async def _execute(self, cmd, timeout, env=None):
+        if self.remote:
+            return await self.remote.call("exec", cmd=cmd, timeout=timeout, env=env)
+        return await asyncio.to_thread(self._exec, cmd, timeout, env)
+
     async def run_shell(self, cmd: str, timeout_s: int = 120) -> str:
         if GIT_PUSH.search(cmd):
             return "git push is blocked in run_shell. Use the git_push tool, which asks the user for approval."
         await self._ready()
-        return await asyncio.to_thread(self._exec, cmd, max(1, min(timeout_s, WALL_S)))
+        return await self._execute(cmd, max(1, min(timeout_s, WALL_S)))
 
     def _path(self, path: str) -> Path:
         p = (self.dir / path.removeprefix("/workspace/").lstrip("/")).resolve()
@@ -138,6 +168,8 @@ class Sandbox:
 
     async def read_file(self, path: str) -> str:
         await self._ready()
+        if self.remote:
+            return await self.remote.call("read", path=path)
         p = self._path(path)
         if not p.is_file():
             return f"No such file: {path}"
@@ -145,6 +177,8 @@ class Sandbox:
 
     async def write_file(self, path: str, content: str) -> str:
         await self._ready()
+        if self.remote:
+            return await self.remote.call("write", path=path, content=content)
         p = self._path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content)
@@ -153,7 +187,7 @@ class Sandbox:
     async def git_push(self, branch: str, path: str = "") -> str:
         await self._ready()
         where = f"cd {shlex.quote(path)} && " if path else ""
-        return await asyncio.to_thread(self._exec, f"{where}git push origin HEAD:{shlex.quote(branch)}", 120, _auth())
+        return await self._execute(f"{where}git push origin HEAD:{shlex.quote(branch)}", 120, _auth())
 
     async def clone(self, owner: str, name: str, who: tuple[str, str]) -> str:
         """A real clone of github.com/<owner>/<name> into /workspace/<name>, committing as the user."""
@@ -164,7 +198,7 @@ class Sandbox:
                f"else git clone -q --filter=blob:limit=5m {url} {dest} && cd {dest} && "
                f"git config user.name {shlex.quote(who[0])} && git config user.email {shlex.quote(who[1])} && "
                "git log --oneline -3; fi")
-        return await asyncio.to_thread(self._exec, cmd, 300, _auth())
+        return await self._execute(cmd, 300, _auth())
 
     def _close(self) -> str:
         """Returns `git diff` of the workdir, then removes the container."""
@@ -183,6 +217,9 @@ class Sandbox:
         return diff
 
     async def close(self) -> str:
+        if self.remote:
+            self.container = None
+            return await self.remote.close()
         return await asyncio.to_thread(self._close)
 
 
@@ -213,3 +250,18 @@ async def github_identity() -> tuple[str, str]:
 
 def cleanup_workdir(run_id: str) -> None:
     shutil.rmtree(workdir(run_id), ignore_errors=True)
+
+def _marker(run_id: str) -> Path:
+    return config.WORKSPACES / (".remote-" + run_id)
+
+
+async def cleanup(run_id: str) -> None:
+    cleanup_workdir(run_id)
+    marker = _marker(run_id)
+    if marker.exists() and instabox.enabled():
+        try:
+            async with asyncio.timeout(45):
+                await instabox.once("clean", run=run_id)
+            marker.unlink(missing_ok=True)
+        except Exception:
+            log.warning("Worker cleanup pending for %s", run_id)

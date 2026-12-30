@@ -62,3 +62,64 @@ the destination. If only metadata exists, restore the original bytes from the
 matching backup. Never promote an unconfirmed file to the Vault root, where
 it could become visible to agents. Restart the background owner and check
 the unresolved count again.
+
+## Hosted Linux cutover and manual fallback
+
+The hosted launcher uses the existing Supabase database. It does not migrate the
+installation to the portable database. Run one active installation at a time.
+The standby's local files become stale as soon as the primary accepts writes.
+
+- Keep the release, virtual environment, private hosted.env, data directory,
+  tunnel.yml and tunnel credentials under the installation root. Install
+  `deploy/start-hosted.sh` and `deploy/resume-hosted.sh` from agent-service as
+  `bin/start-hosted` and `bin/resume-hosted`, alongside the cloudflared binary.
+  Protect credentials and backups with owner-only access.
+- After a sandbox reboot, confirm the other worker is stopped. Run
+  `/root/tubelight/bin/resume-hosted` on the designated primary. It checks
+  the stored instance ID and database health before launching the tunnel.
+  Verify tunnel connectivity and the public health and session endpoints
+  separately. A running process alone does not establish public reachability.
+- For planned rollback, pause clients, drain active work and stop the cloud
+  connector and API. Set BACKGROUND=0 on the retired node. Preserve both
+  installations before transferring changes. Restore the latest Vault,
+  workspaces, repos, faces and matching password key to the home data volume,
+  preserving ownership. Compare file hashes. Keep the home browser profile
+  local. If the primary is unavailable, reconcile unsynced files from a verified
+  backup before enabling writes. Never start a second scheduler to test failover.
+- Verify the standby release supports the current schema, then start the
+  home container and check its loopback health, installation ID and scheduler
+  lock. Point only the API hostname's proxied CNAME back at the original tunnel.
+  Verify an authenticated client read and check for errors during propagation.
+  Do not undo additive database migrations as part of a routing rollback.
+
+### Optional InstaBox execution worker
+
+Keep the API, scheduler, database and notification credentials on the primary
+installation. Use a dedicated machine with Docker, Bash and uv. From
+`agent-service/`, upload the following tree to `/data/home/.tl-worker/` over
+the provider's authenticated SSH connection, preserving relative paths.
+
+```text
+app/{__init__,config,sandbox,browser,worker,instabox}.py
+browser/Dockerfile
+sandbox/Dockerfile
+deploy/{instabox-setup.sh,squid.conf}
+```
+
+Run `bash deploy/instabox-setup.sh` there. It builds both images, checks the
+internal networks and starts the shared egress proxy. Never publish Docker or
+Chromium debugging ports. Set `TL_INSTABOX_MACHINE` (machine ID) and
+`TL_INSTABOX_KEY` in the API's private environment only. Protect the key as
+machine administration access. Run `python -m scripts.worker_check` in the
+API environment before restarting the service. This explicitly wakes the VM
+and checks Node isolation, workspace resume, proxy access and browser policy.
+Normal health checks report configuration without waking the machine.
+
+Worker data lives under `.tl-worker/data`. Profiles start fresh. Back up this
+directory separately with the worker idle. An API backup alone cannot restore
+those files. Agent runs can wait through provider cooldowns before dispatch.
+That wait is process-local. Inspect interrupted jobs before retrying because
+a lost connection does not prove the command failed. There is no automatic
+replay or failover to the home machine. To revert, drain jobs, stop the primary,
+reconcile files and restore the previous environment and release together.
+Keep exactly one scheduler active.

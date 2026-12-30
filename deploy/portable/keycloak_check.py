@@ -17,7 +17,7 @@ import uuid
 
 import httpx
 
-from setup import generate
+import sys
 
 
 ROOT = Path(__file__).resolve().parent
@@ -166,8 +166,15 @@ def mobile_login(client, kc, api, password, *, code=None, replay=None, project=N
 def exercise(tmp, *, export=None, recover=None):
     subject = str(uuid.uuid4())
     secret, password = secrets.token_hex(24), secrets.token_hex(24)
-    generate(tmp / ".env", ISSUER, ISSUER + "/protocol/openid-connect/token/introspect",
-             "companion-test", secret, subject, "tubelight-mobile")
+    # Exercise the same entry point as a fresh operator, without touching their .env.
+    shutil.copyfile(ROOT / "setup.py", tmp / "setup.py")
+    answers = "\n".join([ISSUER, ISSUER + "/protocol/openid-connect/token/introspect",
+                         "companion-test", secret, subject, "tubelight-mobile", ""])
+    result = subprocess.run([sys.executable, "setup.py"], cwd=tmp, input=answers, text=True,
+                            capture_output=True, start_new_session=True, timeout=15)
+    assert result.returncode == 0 and secret not in result.stdout + result.stderr
+    assert (tmp / ".env").stat().st_mode & 0o077 == 0
+    print("PASS: isolated setup CLI created private settings without printing the secret")
     expected_owner = next(line.split("'")[1] for line in (tmp / ".env").read_text().splitlines()
                           if line.startswith("TL_OWNER="))
     other_subject, other_owner = str(uuid.uuid4()), str(uuid.uuid4())

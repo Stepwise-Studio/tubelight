@@ -27,3 +27,4 @@ openpyxl
 python-pptx
 fpdf2
 markdown-it-py
+asyncssh>=2.25,<3  # InstaBox worker sessions

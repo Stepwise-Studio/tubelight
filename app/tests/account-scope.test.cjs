@@ -164,3 +164,39 @@ test('only a bearer invalid_token challenge invalidates the requesting session',
   }
   assert.equal(rejected[0].user.id, 'owner')
 })
+
+test('hosted to portable switch and rollback preserve independent queues for the same owner', async () => {
+  const storage = new Map()
+  const origin = 'https://one.test'
+  const server = { origin, id: 'portable', authUrl: 'https://issuer.test', oidc: { clientId: 'mobile' } }
+  const hosted = phone(storage, origin)
+  hosted.respond(() => { throw new Error('offline') })
+  hosted.login('owner')
+  await hosted.enqueue(msg('owner'))
+  await hosted.flush()
+  hosted.login(null)
+
+  const portable = phone(storage, origin, server, async () => server, {})
+  portable.login('owner')
+  await tick()
+  assert.equal((await portable.queuedFor('chat', 'owner')).length, 0)
+  assert.equal(portable.requests.length, 0)
+  await portable.api('/v1/session', {}, 'owner')
+  assert.deepEqual(portable.requests, [[origin + '/v1/session', 'Bearer owner', server.id]])
+  portable.respond(() => { throw new Error('offline') })
+  await portable.enqueue(msg('owner'))
+  await portable.flush()
+  portable.login(null)
+
+  const rollback = phone(storage, origin)
+  rollback.login('owner')
+  await tick()
+  await rollback.flush()
+  assert.equal(rollback.requests.length, 1)
+  assert.equal(rollback.requests[0][2], null)
+  assert.equal((await rollback.queuedFor('chat', 'owner')).length, 0)
+  rollback.login(null)
+  portable.login('owner')
+  await tick()
+  assert.equal((await portable.queuedFor('chat', 'owner')).length, 1)
+})
